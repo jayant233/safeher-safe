@@ -1,0 +1,10 @@
+/* SafeHer luxe 02: night-sky aurora + grain on the existing .bg-mesh (ONE infinite animation total). */
+:root:root body{background:var(--bg-deep);overflow-x:clip}
+:root:root html,:root:root{overflow-x:clip}
+:root:root .bg-mesh{display:block;position:fixed;inset:0;z-index:-1;overflow:hidden;pointer-events:none;background:var(--bg-deep)}
+:root:root .bg-mesh .bg-blob{display:none}
+:root:root .bg-mesh::before{content:'';position:absolute;inset:-25%;will-change:transform;animation:lx-drift 44s ease-in-out infinite alternate;
+background:radial-gradient(42% 36% at 18% 14%,var(--aur-1),transparent 72%),radial-gradient(38% 34% at 88% 42%,var(--aur-2),transparent 72%),radial-gradient(46% 40% at 38% 94%,var(--aur-3),transparent 72%)}
+:root:root .bg-mesh::after{content:'';position:absolute;inset:0;opacity:var(--grain);
+background:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E")}
+@keyframes lx-drift{from{transform:translate3d(-2%,-1%,0) scale(1)}to{transform:translate3d(3%,2.5%,0) scale(1.08)}}

@@ -1,0 +1,28 @@
+/* SafeHer luxe 05: header, floating glass dock with sliding lens (CSS-only :has), dock fade, SOS pill, toast above the dock. */
+:root:root .app-header{background:linear-gradient(to bottom,color-mix(in srgb,var(--bg-deep) 94%,transparent),color-mix(in srgb,var(--bg-deep) 78%,transparent));-webkit-backdrop-filter:blur(18px);backdrop-filter:blur(18px);border-bottom:1px solid var(--border-soft);box-shadow:none}
+:root:root .app-name{font-family:var(--font-display);font-weight:700;letter-spacing:-.02em}
+:root:root .contact-action-btn{width:48px;height:48px;min-width:48px;border-radius:16px}
+:root:root .status-row{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;gap:var(--sp-2);margin:0 -2px;padding:2px}
+:root:root .status-row::-webkit-scrollbar{display:none}
+:root:root .chip{min-height:48px;flex:0 0 auto;padding-inline:var(--sp-3);gap:6px;white-space:nowrap}
+:root:root .app-wrapper{padding-bottom:calc(120px + env(safe-area-inset-bottom))}
+:root:root body::after{content:'';position:fixed;left:0;right:0;bottom:0;z-index:80;height:calc(112px + env(safe-area-inset-bottom));pointer-events:none;background:linear-gradient(to top,var(--bg-deep) 24%,transparent)}
+:root:root .tab-nav{position:fixed;left:50%;bottom:calc(10px + env(safe-area-inset-bottom));transform:translateX(-50%);z-index:90;width:min(calc(100% - 24px),416px);display:grid;grid-template-columns:repeat(5,1fr);gap:0;padding:6px;isolation:isolate;border:1px solid transparent;border-radius:30px;
+background:linear-gradient(color-mix(in srgb,var(--surface) 94%,transparent),color-mix(in srgb,var(--surface) 94%,transparent)) padding-box,var(--glass-edge) border-box;-webkit-backdrop-filter:blur(18px) saturate(1.2);backdrop-filter:blur(18px) saturate(1.2);box-shadow:var(--e3),var(--glass-hi)}
+:root:root .tab-nav::before{content:'';position:absolute;z-index:-1;top:6px;bottom:6px;left:6px;width:calc((100% - 12px) / 5);border-radius:24px;transform:translateX(calc(var(--i,0) * 100%));transition:transform var(--t-slow) var(--spring);
+background:linear-gradient(160deg,color-mix(in srgb,var(--accent) 38%,transparent),color-mix(in srgb,var(--accent) 12%,transparent));box-shadow:inset 0 1px 0 rgba(255,255,255,.22),0 8px 20px -10px var(--accent-2)}
+:root:root .tab-nav:has(.tab-btn:nth-child(2).active){--i:1}:root:root .tab-nav:has(.tab-btn:nth-child(3).active){--i:2}
+:root:root .tab-nav:has(.tab-btn:nth-child(4).active){--i:3}:root:root .tab-nav:has(.tab-btn:nth-child(5).active){--i:4}
+:root:root .tab-btn{min-height:56px;min-width:0;padding:6px 2px;border-radius:24px;background:none;box-shadow:none;border:0;font-size:.6875rem;font-weight:600;color:var(--text-muted)}
+:root:root .tab-btn.active{background:none;box-shadow:none;color:var(--text)!important}
+:root:root .tab-btn.active svg{filter:drop-shadow(0 0 8px color-mix(in srgb,var(--accent) 80%,transparent))}
+.sos-pill{position:fixed;z-index:91;right:calc((100% - min(100% - 24px,416px)) / 2 + 8px);bottom:calc(92px + env(safe-area-inset-bottom));min-width:72px;height:56px;padding:0 22px;border-radius:999px;border:1px solid rgba(255,255,255,.24);cursor:pointer;
+font:800 1.25rem/1 var(--font-display);letter-spacing:.03em;color:#fff;text-shadow:0 1px 8px rgba(110,10,40,.5);background:linear-gradient(160deg,#FF6A82,#E8344F 58%,#C71F3E);
+box-shadow:0 16px 30px -12px rgba(255,77,106,.75),inset 0 1px 0 rgba(255,255,255,.38);opacity:0;transform:translateY(10px) scale(.9);pointer-events:none;visibility:hidden;transition:opacity var(--t-base),transform var(--t-slow) var(--spring),visibility 0s var(--t-base)}
+body:not([data-lx-tab="home"]) .sos-pill{opacity:1;transform:none;pointer-events:auto;visibility:visible;transition-delay:0s}
+body:has(#sos-countdown:not(.hidden)) .sos-pill,body:has(#sos-active:not(.hidden)) .sos-pill,body:has(#fake-call-overlay:not(.hidden)) .sos-pill{display:none}
+.sos-pill:active{transform:scale(.95)}
+:root:root .status-toast{position:fixed;top:auto;bottom:calc(92px + env(safe-area-inset-bottom));left:16px;right:96px;margin:0;width:auto;max-width:360px;z-index:96;border:1px solid transparent;border-radius:var(--radius);padding:var(--sp-3) var(--sp-4);box-shadow:var(--e4),var(--glass-hi);
+background:linear-gradient(color-mix(in srgb,var(--surface-2) 96%,transparent),color-mix(in srgb,var(--surface-2) 96%,transparent)) padding-box,var(--glass-edge) border-box;color:var(--text)}
+body[data-lx-tab="home"]:root:root .status-toast,:root:root body[data-lx-tab="home"] .status-toast{right:16px;margin-inline:auto;max-width:360px}
+@media (max-width:380px){:root:root .chip{padding-inline:10px;font-size:.75rem}}

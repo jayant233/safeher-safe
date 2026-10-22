@@ -1,0 +1,21 @@
+/* SafeHer luxe 03: glass surfaces, press/focus, reveal, view transition, reduced motion. */
+:root:root{-webkit-tap-highlight-color:transparent}
+:root:root :is(.card,.sheet,.ob-card,.state-msg){border:1px solid transparent;border-radius:var(--radius);box-shadow:var(--e2),var(--glass-hi);
+background:linear-gradient(color-mix(in srgb,var(--surface) 94%,transparent),color-mix(in srgb,var(--surface) 94%,transparent)) padding-box,var(--glass-edge) border-box}
+:root:root :is(.qa,.chip){border:1px solid transparent;box-shadow:var(--e1),var(--glass-hi);
+background:linear-gradient(var(--surface-2),var(--surface-2)) padding-box,var(--glass-edge) border-box}
+:root:root :is(button,.qa,.chip,.tab-btn,[role=button],summary,label.toggle-switch){transition:transform var(--t-slow) var(--spring),background-color var(--t-base),border-color var(--t-base),box-shadow var(--t-base),opacity var(--t-base)}
+:root:root :is(button,.qa,.chip,.tab-btn,[role=button],summary):active:not(#sos-btn){transform:scale(.97);transition-duration:var(--t-fast)}
+:root:root :focus-visible{outline:2px solid var(--accent);outline-offset:3px;box-shadow:0 0 0 6px color-mix(in srgb,var(--accent) 22%,transparent)}
+:root:root :is(.btn-primary){background:linear-gradient(180deg,var(--accent),var(--accent-2));color:var(--accent-ink);font-weight:700;min-height:56px;border:0;border-radius:var(--radius-sm);box-shadow:0 14px 28px -14px var(--accent-2),inset 0 1px 0 rgba(255,255,255,.4)}
+:root:root :is(.btn-secondary,.btn-danger,.input-field,.select-field){min-height:48px}
+:root:root .tab-section:not(.hidden){view-transition-name:lx-tab}
+:root:root .tab-section:not(.hidden)>*{animation:lx-rise var(--t-slower) var(--ease-out) both}
+:root:root .tab-section:not(.hidden)>:nth-child(2){animation-delay:60ms}:root:root .tab-section:not(.hidden)>:nth-child(3){animation-delay:120ms}
+:root:root .tab-section:not(.hidden)>:nth-child(4){animation-delay:180ms}:root:root .tab-section:not(.hidden)>:nth-child(5){animation-delay:240ms}
+:root:root .tab-section:not(.hidden)>:nth-child(n+6){animation-delay:300ms}
+@keyframes lx-rise{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
+::view-transition-old(lx-tab){animation:lx-vt-out 90ms ease both}::view-transition-new(lx-tab){animation:lx-vt-in var(--t-base) var(--ease-out) both}
+@keyframes lx-vt-out{to{opacity:0}}@keyframes lx-vt-in{from{opacity:0;transform:translateY(6px)}}
+.lx-paused,.lx-paused *,.lx-paused *::before,.lx-paused *::after{animation-play-state:paused!important}
+@media (prefers-reduced-motion:reduce){:root:root *,:root:root *::before,:root:root *::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important;scroll-behavior:auto!important}::view-transition-group(*),::view-transition-old(*),::view-transition-new(*){animation:none!important}}

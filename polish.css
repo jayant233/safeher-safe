@@ -1,0 +1,602 @@
+/* RULE: no raw colours here without a [data-theme="light"] twin, or use a var(--token). */
+/* SafeHer polish layer: loads after style.css. Visual only; no ids/classes renamed.
+   Rules kept: coral = emergency, lilac = interactive, teal = safe. All colours follow theme tokens. */
+
+::selection{background:rgba(165,150,255,.4)}
+body{background:
+  radial-gradient(75% 36% at 50% -6%,rgba(165,150,255,.28),transparent 70%),
+  radial-gradient(55% 26% at 105% 40%,rgba(45,212,167,.08),transparent 70%),
+  radial-gradient(55% 26% at -5% 66%,rgba(255,77,94,.08),transparent 70%),
+  var(--bg-deep);background-attachment:fixed}
+
+/* Header */
+.app-header{-webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px);border-bottom:1px solid var(--border-soft)}
+.app-logo{box-shadow:0 6px 18px -4px rgba(143,125,250,.75),inset 0 1px 0 rgba(255,255,255,.5)}
+.app-name{font-weight:800;letter-spacing:-.02em}
+
+/* Page change: a short confirmation that the tab switched */
+.tab-section.active{animation:tab-in .24s cubic-bezier(.2,.8,.2,1)}
+@keyframes tab-in{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+
+/* Floating glass dock */
+.tab-nav{bottom:calc(10px + env(safe-area-inset-bottom));width:min(calc(100% - 24px),416px);padding:6px;
+  border:1px solid var(--border-soft);border-radius:28px;
+  background:color-mix(in srgb,var(--surface) 78%,transparent);
+  box-shadow:0 18px 40px -14px rgba(0,0,0,.65),inset 0 1px 0 rgba(255,255,255,.07)}
+.tab-btn{border-radius:22px;min-height:54px;transition:background .25s,color .25s,transform .15s}
+.tab-btn:active{transform:scale(.94)}
+.tab-btn.active{background:linear-gradient(160deg,rgba(165,150,255,.36),rgba(165,150,255,.12));
+  box-shadow:inset 0 0 0 1px rgba(165,150,255,.34),0 8px 20px -10px rgba(165,150,255,.8)}
+.tab-btn.active svg{filter:drop-shadow(0 0 6px rgba(165,150,255,.7))}
+[data-theme="light"] .tab-nav{box-shadow:0 16px 36px -14px rgba(40,25,120,.35)}
+
+/* SOS: the one loud, memorable element. It breathes slowly; calm until needed. */
+.sos-hero{position:relative;isolation:isolate;animation:hero-in .7s cubic-bezier(.2,.9,.25,1) both}
+@keyframes hero-in{from{opacity:0;transform:translateY(12px) scale(.95)}to{opacity:1;transform:none}}
+.sos-hero::before{content:'';position:absolute;z-index:-1;left:50%;top:50%;width:360px;height:360px;
+  transform:translate(-50%,-48%);border-radius:50%;pointer-events:none;
+  background:radial-gradient(circle,rgba(255,77,94,.26),rgba(255,77,94,.08) 45%,transparent 70%);
+  animation:aura 4.2s ease-in-out infinite}
+@keyframes aura{50%{opacity:.55;transform:translate(-50%,-48%) scale(1.08)}}
+.sos-tagline{font-size:26px;font-weight:700;text-wrap:balance}
+.sos-button,.sos-button:hover{position:relative;overflow:visible;
+  background:radial-gradient(circle at 34% 22%,#FFB3BA 0,#FF6B7A 28%,var(--red) 58%,#B8243A 100%);
+  box-shadow:0 0 0 10px rgba(255,77,94,.11),0 0 0 22px rgba(255,77,94,.05),
+    0 26px 60px -6px rgba(255,77,94,.55),inset 0 4px 12px rgba(255,255,255,.38),inset 0 -14px 28px rgba(120,10,30,.4)}
+.sos-button::before{content:'';position:absolute;inset:7px 18px auto;height:46%;border-radius:50% 50% 60% 60%/70% 70% 40% 40%;
+  background:linear-gradient(180deg,rgba(255,255,255,.34),transparent);pointer-events:none}
+.sos-inner{position:relative;z-index:1;text-shadow:0 3px 14px rgba(120,10,30,.5)}
+.sos-pulse-ring,.sos-pulse-ring::after{position:absolute;inset:-16px;border-radius:50%;pointer-events:none;
+  border:2px solid rgba(255,77,94,.38);background:none;animation:ring 3.6s ease-out infinite}
+.sos-pulse-ring::after{content:'';inset:-16px;animation-delay:1.8s}
+@keyframes ring{0%{transform:scale(.96);opacity:.9}100%{transform:scale(1.32);opacity:0}}
+.sos-button:active{transform:scale(.95)}
+.sos-hint{max-width:30ch;margin-inline:auto;text-wrap:balance}
+
+/* Status chips */
+.chip{background:color-mix(in srgb,var(--surface) 80%,transparent);-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px)}
+.chip.ok{border-color:rgba(45,212,167,.4);background:rgba(45,212,167,.09);color:var(--text)}
+.chip.ok .dot{box-shadow:0 0 0 4px rgba(45,212,167,.2)}
+.chip.warn{border-color:rgba(245,177,76,.4);background:rgba(245,177,76,.08);color:var(--text)}
+.chip.warn .dot{box-shadow:0 0 0 4px rgba(245,177,76,.2)}
+
+/* Quick actions: each icon gets its own soft tile */
+.qa{gap:10px;padding:16px 6px 14px;transition:transform .15s,border-color .2s,background .2s}
+.qa:hover{border-color:rgba(165,150,255,.4)}
+.qa svg{box-sizing:content-box;width:22px;height:22px;padding:11px;border-radius:16px;background:rgba(165,150,255,.15)}
+.qa:nth-child(2) svg{color:var(--green);background:rgba(45,212,167,.14)}
+.qa:nth-child(3) svg{color:#F5B14C;background:rgba(245,177,76,.14)}
+[data-theme="light"] .qa:nth-child(3) svg{color:#8A5300}
+
+/* Cards: a lit edge instead of a flat outline */
+.card{border:1px solid transparent;
+  background:linear-gradient(var(--surface),var(--surface)) padding-box,
+    linear-gradient(165deg,rgba(165,150,255,.4),rgba(255,255,255,.04) 42%,rgba(165,150,255,.1)) border-box;
+  box-shadow:0 14px 32px -20px rgba(0,0,0,.7)}
+[data-theme="light"] .card{
+  background:linear-gradient(#fff,#fff) padding-box,
+    linear-gradient(165deg,rgba(91,69,224,.32),rgba(23,16,47,.06) 45%,rgba(91,69,224,.12)) border-box;
+  box-shadow:0 12px 28px -18px rgba(60,40,160,.4)}
+.card-icon{background:linear-gradient(145deg,rgba(165,150,255,.3),rgba(165,150,255,.08));box-shadow:inset 0 0 0 1px rgba(165,150,255,.22)}
+
+/* Buttons and inputs */
+.btn-primary{background:linear-gradient(180deg,color-mix(in srgb,var(--accent),#fff 24%),var(--accent));
+  box-shadow:0 12px 24px -12px var(--accent),inset 0 1px 0 rgba(255,255,255,.4)}
+.btn-primary:hover{filter:brightness(1.07)}
+.btn-secondary{background:color-mix(in srgb,var(--surface-2) 70%,transparent)}
+.btn-secondary:hover{border-color:var(--accent)}
+.input-field{transition:border-color .2s,box-shadow .2s}
+
+/* Contacts */
+.contact-item{transition:transform .15s,border-color .2s}
+.contact-item:active{transform:scale(.99)}
+.contact-item.primary-contact{background:linear-gradient(120deg,rgba(45,212,167,.13),var(--surface-2) 62%)}
+.contact-avatar{background:linear-gradient(145deg,hsl(var(--h,260) 75% 64%),hsl(calc(var(--h,260) + 28) 62% 36%));
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.35),0 6px 14px -6px hsl(var(--h,260) 70% 50%)}
+
+/* Timer, toast, tracking */
+.tr-arc{filter:drop-shadow(0 0 6px color-mix(in srgb,var(--accent) 70%,transparent))}
+.status-toast{-webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px);border-radius:18px;box-shadow:0 18px 44px -14px rgba(0,0,0,.6)}
+.tracker-pill.on{box-shadow:inset 0 0 0 1px rgba(45,212,167,.35)}
+
+/* Emergency screens: deeper glow on the countdown ring */
+.sos-cd-ring{background:radial-gradient(circle,rgba(255,77,94,.16),transparent 70%)}
+.sos-act-badge{box-shadow:0 0 40px rgba(255,77,94,.55)}
+
+@media (max-width:360px){.sos-button,.sos-button:hover{width:190px;height:190px}.sos-inner{font-size:56px}}
+
+/* ── Part 2: fake call, Translate, first-run, settings, SOS screens ── */
+html{scroll-behavior:smooth}
+*{-webkit-tap-highlight-color:transparent}
+body{-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}
+.muted-text,.ob-sub,.ob-body{text-wrap:pretty}
+@media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+
+/* Fake call: should look like a real phone call, and calm down once answered */
+#fake-call-overlay{background:radial-gradient(120% 70% at 50% 0%,#3C2F8C 0,#1B1442 46%,#0B0819 100%)}
+#fake-call-overlay.in-call{background:radial-gradient(120% 70% at 50% 0%,#17584D 0,#14234A 46%,#090E1D 100%)}
+.call-screen{height:100%;height:100dvh;padding:calc(72px + env(safe-area-inset-top)) 24px calc(64px + env(safe-area-inset-bottom))}
+.call-label{display:inline-block;padding:6px 14px;border-radius:999px;background:rgba(255,255,255,.1);
+  font-size:13px;font-weight:600;letter-spacing:.01em;text-transform:none;color:rgba(255,255,255,.85)}
+.caller-avatar{display:grid;place-items:center;width:128px;height:128px;margin:18px auto 14px;border-radius:50%;
+  background:linear-gradient(145deg,#9C8CFF,#4B3BB8);
+  box-shadow:0 0 0 14px rgba(165,150,255,.12),0 0 0 30px rgba(165,150,255,.06),0 26px 50px -10px rgba(0,0,0,.65),inset 0 2px 0 rgba(255,255,255,.35)}
+.caller-name{font-size:38px;font-weight:700;letter-spacing:-.015em;text-transform:none;color:#fff}
+.call-network{color:rgba(255,255,255,.6)}
+.call-btn{width:72px;height:72px;box-shadow:0 16px 32px -12px rgba(0,0,0,.7),inset 0 1px 0 rgba(255,255,255,.3)}
+.call-btn.decline{background:linear-gradient(150deg,#FF7080,var(--red) 55%,#C42A3D)}
+.call-btn.answer{background:linear-gradient(150deg,#58E8C2,var(--green) 55%,#139A78);color:#06281F;animation:answer-ring 1.6s ease-out infinite}
+.call-btn small{color:rgba(255,255,255,.8)}
+@keyframes answer-ring{from{box-shadow:0 0 0 0 rgba(45,212,167,.55)}to{box-shadow:0 0 0 24px rgba(45,212,167,0)}}
+
+/* Translate */
+.mode-switch{box-shadow:inset 0 0 0 1px var(--border-soft)}
+.mode-switch-btn{transition:background .25s,color .25s}
+.mode-switch-btn.active{background:linear-gradient(160deg,rgba(165,150,255,.34),rgba(165,150,255,.12));box-shadow:inset 0 0 0 1px rgba(165,150,255,.4)}
+.btn-listen{min-height:108px;background:linear-gradient(160deg,color-mix(in srgb,var(--accent),#fff 24%),var(--accent) 58%,color-mix(in srgb,var(--accent),#000 20%));
+  box-shadow:0 20px 38px -16px var(--accent),inset 0 1px 0 rgba(255,255,255,.45)}
+.btn-listen .listen-icon{display:grid;place-items:center;width:52px;height:52px;border-radius:50%;background:rgba(23,16,47,.14)}
+.btn-listen.listening{background:linear-gradient(160deg,#6FF0CB,var(--green) 60%,#139A78);box-shadow:0 20px 38px -16px var(--green),inset 0 1px 0 rgba(255,255,255,.45)}
+.translator-transcript{box-shadow:0 10px 22px -16px rgba(0,0,0,.7)}
+.translator-translation{background:linear-gradient(150deg,rgba(165,150,255,.28),rgba(165,150,255,.1));box-shadow:0 12px 26px -14px rgba(143,125,250,.75)}
+.lang-swap{transition:transform .35s cubic-bezier(.3,1.4,.5,1),background .2s}
+.lang-swap:active{transform:rotate(180deg);background:rgba(165,150,255,.14)}
+.quick-phrase-chip{transition:transform .12s,border-color .2s,background .2s}
+.quick-phrase-chip:hover{border-color:var(--accent);background:rgba(165,150,255,.14)}
+.quick-phrase-chip:active{transform:scale(.95)}
+
+/* First-run */
+.ob-card{background:radial-gradient(85% 34% at 50% 0%,rgba(165,150,255,.24),transparent 70%);animation:hero-in .5s cubic-bezier(.2,.9,.25,1) both}
+.ob-dots i{height:5px;transition:background .3s}
+.ob-dots i.on{background:linear-gradient(90deg,#C3B9FF,var(--accent));box-shadow:0 0 10px rgba(165,150,255,.55)}
+.ob-title{font-size:32px;text-wrap:balance}
+
+/* Settings sheet */
+.sheet-backdrop{-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px)}
+.sheet{border:1px solid var(--border-soft);border-bottom:0;border-radius:28px 28px 0 0;box-shadow:0 -24px 60px -20px rgba(0,0,0,.7)}
+.sheet::before{content:'';flex:none;width:40px;height:4px;margin:-8px auto 2px;border-radius:2px;background:var(--border)}
+
+/* SOS countdown and active screens */
+.sos-cd-ring span{text-shadow:0 0 32px rgba(255,77,94,.75)}
+.sos-cd-ring{background:radial-gradient(circle,rgba(255,77,94,.18),transparent 70%)}
+.sos-act-title{text-wrap:balance}
+.sos-act-list li{border:1px solid var(--border-soft);transition:background .3s,color .3s,border-color .3s}
+.sos-act-list li.done{color:var(--text);background:rgba(45,212,167,.12);border-color:rgba(45,212,167,.32)}
+.sos-act-list li.done::before{background:var(--green) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M4 8.4l2.6 2.6L12 5.6' fill='none' stroke='%2306281F' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center/16px no-repeat}
+.sos-act-call112{box-shadow:0 16px 32px -10px rgba(255,77,94,.75)}
+.sos-act-share{box-shadow:0 16px 32px -12px var(--accent)}
+
+/* Evidence, incidents, notes, empty states */
+.evidence-item{background:var(--surface-2);border:1px solid var(--border-soft);border-radius:var(--radius-sm)}
+.timeline::before{background:linear-gradient(var(--red),var(--border) 40%,transparent)}
+.tl-item{border:1px solid var(--border-soft)}
+.tl-item::before{box-shadow:0 0 0 4px var(--surface),0 0 14px rgba(255,77,94,.7)}
+.callout{padding:10px 12px;border-left:3px solid #F5B14C;border-radius:var(--radius-xs);background:rgba(245,177,76,.09)}
+.empty svg{filter:drop-shadow(0 0 14px rgba(165,150,255,.5))}
+
+/* ── Signature refresh: calm, premium, and unmistakably actionable ── */
+:root{
+  --bg-deep:#080712;
+  --surface:#151326;
+  --surface-2:#1d1933;
+  --surface-3:#282245;
+  --border:#342c55;
+  --border-soft:rgba(211,202,255,.12);
+  --text:#f8f6ff;
+  --text-soft:#cbc6df;
+  --text-muted:#8e89a8;
+  --accent:#a996ff;
+  --red:#ff536d;
+  --green:#36d9ad;
+  --radius:20px;
+  --radius-sm:14px;
+}
+
+body{
+  background:
+    radial-gradient(90% 42% at 50% -8%,rgba(169,150,255,.22),transparent 68%),
+    radial-gradient(65% 40% at 100% 70%,rgba(54,217,173,.07),transparent 70%),
+    #080712;
+}
+.bg-mesh{
+  background:
+    radial-gradient(700px 440px at 8% 4%,rgba(255,83,109,.13),transparent 70%),
+    radial-gradient(800px 560px at 92% 88%,rgba(169,150,255,.12),transparent 70%),
+    #080712;
+}
+.app-wrapper{
+  background:linear-gradient(180deg,rgba(19,16,38,.84),rgba(8,7,18,.72));
+}
+.app-header{
+  padding:20px 22px 16px;
+  background:rgba(12,10,27,.78);
+  box-shadow:0 12px 30px -24px rgba(0,0,0,.9);
+}
+.app-logo{
+  display:grid;
+  place-items:center;
+  width:38px;
+  height:38px;
+  border-radius:13px;
+  color:#fff;
+  background:linear-gradient(145deg,#b9adff,#6d5be0);
+}
+.app-name{
+  font-family:'Bricolage Grotesque',system-ui,sans-serif;
+  font-size:24px;
+  letter-spacing:-.045em;
+}
+.contact-action-btn{
+  width:42px;
+  height:42px;
+  border:1px solid var(--border-soft);
+  border-radius:14px;
+  background:rgba(255,255,255,.06);
+  color:var(--text-soft);
+  transition:transform .18s,background .18s,color .18s;
+}
+.contact-action-btn:hover{background:rgba(169,150,255,.16);color:var(--text);transform:translateY(-2px)}
+.tab-nav{
+  top:auto;
+  bottom:calc(12px + env(safe-area-inset-bottom));
+  left:50%;
+  right:auto;
+  transform:translateX(-50%);
+  position:fixed;
+  z-index:90;
+  margin:0;
+  width:min(calc(100% - 24px),416px);
+  border-radius:18px;
+  padding:5px;
+  background:rgba(28,23,53,.76);
+}
+.tab-btn{min-height:50px;font-size:11px}
+.tab-btn.active{
+  background:linear-gradient(145deg,rgba(169,150,255,.28),rgba(169,150,255,.08));
+}
+main{padding:0 16px 112px}
+.status-row{gap:8px;margin:16px 0 8px}
+.chip{
+  min-height:38px;
+  padding:9px 12px;
+  border:1px solid var(--border-soft);
+  border-radius:13px;
+  font-size:11px;
+  background:rgba(29,25,51,.7);
+}
+.sos-hero{
+  margin:8px -4px 18px;
+  padding:24px 12px 20px;
+  border:1px solid rgba(255,83,109,.14);
+  border-radius:28px;
+  background:linear-gradient(180deg,rgba(255,83,109,.07),rgba(169,150,255,.04) 55%,transparent);
+}
+.sos-tagline{
+  margin-bottom:12px;
+  font-family:'Bricolage Grotesque',system-ui,sans-serif;
+  font-size:28px;
+  letter-spacing:-.045em;
+}
+.sos-button,.sos-button:hover{
+  width:204px;
+  height:204px;
+  border:7px solid rgba(255,255,255,.12);
+  background:radial-gradient(circle at 35% 18%,#ffb7bf 0,#ff7788 24%,#ff536d 57%,#c72d4e 100%);
+  box-shadow:0 0 0 10px rgba(255,83,109,.12),0 0 0 22px rgba(255,83,109,.045),0 28px 70px -12px rgba(255,83,109,.7),inset 0 4px 12px rgba(255,255,255,.42),inset 0 -18px 30px rgba(120,10,30,.42);
+}
+.sos-inner{font-family:'Bricolage Grotesque',system-ui,sans-serif;font-size:62px;letter-spacing:-.06em}
+.sos-hint{color:var(--text-muted);font-size:12px;margin-top:16px}
+.quick-actions{gap:10px;margin-bottom:18px}
+.qa{
+  min-height:92px;
+  border:1px solid var(--border-soft);
+  border-radius:18px;
+  background:linear-gradient(150deg,rgba(35,29,64,.82),rgba(22,18,42,.68));
+  box-shadow:0 12px 26px -22px #000;
+}
+.qa:hover{transform:translateY(-3px);background:rgba(44,36,78,.88)}
+.qa span{font-size:11px;font-weight:700;color:var(--text-soft)}
+.card{
+  padding:20px;
+  margin:14px 0;
+  border-radius:22px;
+  background:linear-gradient(145deg,rgba(27,23,51,.94),rgba(19,16,38,.9)) padding-box,
+    linear-gradient(145deg,rgba(169,150,255,.34),rgba(255,255,255,.05) 48%,rgba(54,217,173,.12)) border-box;
+  box-shadow:0 20px 38px -28px rgba(0,0,0,.95),inset 0 1px 0 rgba(255,255,255,.04);
+}
+.card-header{margin-bottom:14px}
+.card-header h3{
+  font-family:'Bricolage Grotesque',system-ui,sans-serif;
+  font-size:17px;
+  letter-spacing:-.025em;
+}
+.card-icon{
+  width:38px;
+  height:38px;
+  border-radius:13px;
+}
+.muted-text{line-height:1.6;color:#9d98b8}
+.input-field{
+  min-height:48px;
+  border-color:rgba(211,202,255,.14);
+  border-radius:14px;
+  background:rgba(8,7,18,.34);
+}
+.input-field:focus{
+  border-color:rgba(169,150,255,.72);
+  box-shadow:0 0 0 4px rgba(169,150,255,.12);
+}
+.btn-primary,.btn-secondary,.btn-danger,.btn-whatsapp{
+  min-height:48px;
+  border-radius:14px;
+  font-weight:750;
+}
+.btn-primary{background:linear-gradient(150deg,#b8adff,#8976ee);color:#17112f}
+.btn-primary:hover{box-shadow:0 14px 24px -14px #a996ff;transform:translateY(-1px)}
+.btn-secondary{border-color:rgba(211,202,255,.16);background:rgba(255,255,255,.06)}
+button{font-family:'Figtree',system-ui,sans-serif}
+
+/* Onboarding: a confident welcome, not a form dump. */
+.ob-card{
+  border:1px solid rgba(211,202,255,.14);
+  border-radius:28px;
+  background:
+    radial-gradient(100% 36% at 50% 0,rgba(169,150,255,.25),transparent 74%),
+    linear-gradient(155deg,rgba(30,24,60,.96),rgba(13,11,28,.98));
+  box-shadow:0 28px 80px -24px rgba(0,0,0,.9),inset 0 1px 0 rgba(255,255,255,.08);
+}
+.ob-title{
+  font-family:'Bricolage Grotesque',system-ui,sans-serif;
+  font-size:34px;
+  letter-spacing:-.055em;
+}
+.ob-sub{color:#aaa4c4;line-height:1.55}
+.ob-input,.ob-card input{border-radius:14px;background:rgba(8,7,18,.42);border-color:rgba(211,202,255,.14)}
+.ob-primary,.ob-card button:first-of-type{border-radius:14px;background:linear-gradient(150deg,#b8adff,#8976ee);color:#17112f}
+.ob-secondary,.ob-card button:last-of-type{border-radius:14px}
+
+@media (max-width:500px){
+  .app-wrapper{max-width:none}
+  main{padding-inline:14px}
+  .sos-hero{margin-inline:-2px}
+}
+@media (prefers-reduced-motion:reduce){
+  .bg-blob,.sos-hero::before,.sos-pulse-ring,.sos-pulse-ring::after,.answer-ring{animation:none!important}
+}
+.evidence-photo-gallery {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.75rem;
+}
+
+.evidence-photo-item {
+  display: grid;
+  gap: 0.4rem;
+}
+
+/* SOS automation, part 1: Telegram link step (first-run setup). Uses existing tokens; teal = linked/safe. */
+.ob-card .tg-box{display:flex;flex-direction:column;gap:10px}
+.ob-card .tg-box button:not(.btn-primary){border-radius:14px;background:transparent;color:var(--text);border:1px solid var(--border)}
+.tg-box #ob-tg-link{display:flex;flex-direction:column;gap:10px}
+.tg-actions{display:flex;flex-wrap:wrap;gap:8px}
+.tg-actions button{flex:1 1 130px;min-height:48px}
+.tg-box #ob-tg-primary{min-height:52px;width:100%}
+.tg-actions [data-tg=app]{flex:2 1 150px}
+.tg-actions [data-tg=check]{flex:1 1 90px}
+.tg-more summary{display:flex;align-items:center;min-height:48px;cursor:pointer;color:var(--text-soft);font:600 15px/1.4 var(--font-body)}
+.tg-more[open] .tg-actions{margin-bottom:8px}
+.ob-actions button{flex:1 1 0;min-width:0;min-height:52px}
+.ob-actions .btn-primary{flex-grow:1.4}   /* Next + Skip (or Finish + Skip) side by side on every step */
+.state-msg[data-state="ok"]{border-color:var(--green);color:var(--green)}
+.state-msg[data-state="ok"] .state-ico{animation:none;border:0;background:currentColor;display:grid;place-items:center;color:var(--green)}
+.state-msg[data-state="ok"] .state-ico::after{content:"";width:5px;height:9px;margin-top:-2px;border:solid var(--bg-deep);border-width:0 2px 2px 0;transform:rotate(45deg)}
+.tg-copy-ta{position:fixed;top:0;left:0;width:1px;height:1px;opacity:0;pointer-events:none}
+.ob-actions{flex-direction:row;gap:10px;position:sticky;bottom:0;background:linear-gradient(to bottom,transparent,rgba(13,11,28,.98) 18px);padding-bottom:calc(8px + env(safe-area-inset-bottom))}
+
+/* SOS automation, part 2: device-engine rows on the SOS screen. Tokens only: teal = running/done (safe), amber = blocked (coral stays for the emergency itself). */
+.sos-act-list li.starting{color:var(--text-soft)}
+.sos-act-list li.starting::before{border-color:var(--text-muted);border-top-color:transparent;animation:sos-row-spin 1s linear infinite}
+.sos-act-list li.running{color:var(--text);border-color:rgba(45,212,167,.32)}
+.sos-act-list li.running::before{border-color:var(--green);background:radial-gradient(circle,var(--green) 0 3px,transparent 3.5px);animation:sos-row-blink 1.4s ease-in-out infinite}
+.sos-act-list li.blocked{color:var(--text);background:rgba(245,158,11,.12);border-color:rgba(245,158,11,.4)}
+.sos-act-list li.blocked::before{border-color:var(--amber);background:var(--amber) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M5.2 5.2l5.6 5.6M10.8 5.2l-5.6 5.6' fill='none' stroke='%232B1A00' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E") center/16px no-repeat}
+@keyframes sos-row-spin{to{transform:rotate(360deg)}}
+@keyframes sos-row-blink{50%{opacity:.45}}
+.sos-act-note{width:min(100%,340px);margin:0;padding:12px 14px;border-radius:var(--radius-sm);border:1px solid var(--border-soft);background:rgba(255,255,255,.06);color:var(--text-soft);font-size:14.5px;line-height:1.5;text-align:left}
+.sos-act-note:empty,.sos-active:not(.is-practice) .sos-act-note{display:none}
+/* practice sends no location and makes no call, so those rows and the two real-emergency buttons are not shown */
+.sos-active.is-practice #sos-act-loc,.sos-active.is-practice #sos-act-call,.sos-active.is-practice .sos-act-call112,.sos-active.is-practice .sos-act-share{display:none}
+/* centred when it fits, scrollable from the top when it does not (five rows no longer fit at 360x640) */
+.sos-active{justify-content:flex-start}
+.sos-active>*{flex-shrink:0}
+.sos-active>:first-child{margin-top:auto}
+.sos-active>:last-child{margin-bottom:auto}
+/* hidden camera frame source: must stay rendered (not display:none) so mobile browsers decode frames */
+.sos-cam-video{position:fixed;left:0;top:0;width:2px;height:2px;opacity:0;pointer-events:none;z-index:-1}
+@media (prefers-reduced-motion:reduce){.sos-act-list li.starting::before,.sos-act-list li.running::before{animation:none}}
+
+/* SOS automation, part 3: map block, Telegram + live-location rows share the Part 2 row styles. Real SOS only (hidden in practice). */
+.sos-act-map{width:min(100%,340px);display:flex;flex-direction:column;gap:8px}
+.sos-act-map-frame{display:block;width:100%;height:180px;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--surface-2)}
+.sos-act-map-fallback{padding:12px 14px;border-radius:var(--radius-sm);border:1px solid var(--border-soft);background:rgba(255,255,255,.06);color:var(--text-soft);font-size:14.5px;line-height:1.5;text-align:left;overflow-wrap:anywhere}
+.sos-map-link{display:inline-flex;align-items:center;min-height:48px;color:var(--accent);font-weight:600;text-decoration:none}
+.sos-act-map-age{margin:0;font-size:13px;color:var(--text-muted);text-align:left}
+.sos-act-map-age:empty{display:none}
+.sos-active.is-practice .sos-act-map{display:none}
+
+/* Per-contact Telegram (Contacts tab): status line + one button under each contact, and the invite sheet (same look as the setup step) */
+.contact-item{flex-wrap:wrap}
+.contact-tg{flex:0 0 100%;display:flex;align-items:center;justify-content:space-between;gap:8px 12px;flex-wrap:wrap;margin-top:2px;padding-top:6px;border-top:1px solid var(--border-soft)}
+.tg-state{display:inline-flex;align-items:center;gap:8px;min-height:48px;font:600 14px/1.3 var(--font-body);color:var(--text-muted)}
+.tg-state::before{content:"";flex:none;width:9px;height:9px;border-radius:50%;background:currentColor}
+.tg-state.on{color:var(--green)}
+.tg-state.wait{color:var(--accent)}
+.tg-name{color:var(--text-soft)}
+.contact-tg .tg-btn{min-width:48px;min-height:48px;padding:0 18px;border-radius:14px;border:1px solid var(--border);background:transparent;color:var(--text);font:600 14px var(--font-body);cursor:pointer}
+.contact-tg .tg-btn:hover{border-color:var(--accent);color:var(--accent)}
+.tg-box #ct-tg-link{display:flex;flex-direction:column;gap:10px}
+.tg-box #ct-tg-primary{min-height:52px;width:100%}
+/* Contact card at narrow widths: next to the avatar and three buttons the name/phone column used to shrink to ~26 px (phone numbers broke in two, names stacked
+   three high). The column now keeps what a phone number needs (never wraps mid-number); when the row is too tight the buttons drop to their own line, right-aligned.
+   The three action buttons in a card are 48 px like the Telegram button. */
+.contact-item{row-gap:8px}
+.contact-item .contact-info{flex:1 1 104px;min-width:min-content}
+.contact-item .contact-phone{white-space:nowrap}
+.contact-item .contact-actions{margin-left:auto}
+.contact-item .contact-action-btn{width:48px;height:48px}
+.tg-box .state-retry{min-height:48px;min-width:48px}   /* the shared retry button is 44 px in style.css; inside the Telegram boxes it must be 48 */
+
+/* LIGHT-THEME FIX LAYER: keep LAST in polish.css. Scoped to light, so dark mode is untouched. */
+[data-theme="light"] .app-wrapper{background:none}
+[data-theme="light"] .chip:not(.ok):not(.warn){background:rgba(255,255,255,.92)}
+[data-theme="light"] .qa{background:#fff;border-color:var(--border);box-shadow:0 10px 24px -18px rgba(60,40,160,.45)}
+[data-theme="light"] .qa:hover{background:var(--surface-2)}
+[data-theme="light"] .input-field{background:var(--surface-2);border-color:var(--border)}
+[data-theme="light"] .btn-secondary{background:rgba(91,69,224,.07);border-color:rgba(91,69,224,.3)}
+[data-theme="light"] .muted-text,[data-theme="light"] .ob-sub{color:var(--text-muted)}
+/* first-run setup and Telegram sheet follow the theme (replaces the old forced-dark rule) */
+[data-theme="light"] .ob-card{--text:#1B1530;--text-soft:#3C3560;--text-muted:#574F7D;--text-dim:#645C8A;--surface:#fff;--surface-2:#F1EEFB;--surface-3:#E4DFF6;--border:#D5CEEE;--border-soft:rgba(23,16,47,.1);--accent:#5B45E0;--accent-ink:#fff;--green:#07725A;--red:#C9253B;background:#fff;border-color:var(--border);box-shadow:0 24px 60px -28px rgba(60,40,160,.4)}
+[data-theme="light"] .ob-input,[data-theme="light"] .ob-card input{background:var(--surface-2);border-color:var(--border)}
+[data-theme="light"] .ob-actions{background:linear-gradient(to bottom,transparent,#fff 18px)}
+/* fake call stays dark on purpose: its text must use the light tokens it redeclares, not the light-theme body colour (the SOS screens re-inherit the real light tokens below) */
+[data-theme="light"] .sos-active,[data-theme="light"] .sos-countdown,[data-theme="light"] #fake-call-overlay{color:var(--text)}
+
+/* SOS countdown (3-2-1) + SOS-active screen follow the light theme. style.css forces dark tokens on them in every theme, so re-inherit the real light tokens here. Fake call stays dark. */
+[data-theme="light"] .sos-countdown,[data-theme="light"] .sos-active{--text:inherit;--text-soft:inherit;--text-muted:inherit;--text-dim:inherit;--bg-deep:inherit;--surface-2:inherit;--surface-3:inherit;--border:inherit;--accent:inherit;--accent-ink:inherit;--green:inherit;--red:inherit}
+[data-theme="light"] .sos-countdown{background:radial-gradient(circle at 50% 35%,#FFDDE2,var(--bg-deep) 72%)}
+[data-theme="light"] .sos-active{background:radial-gradient(circle at 50% 20%,#FFDDE2,var(--bg-deep) 70%)}
+[data-theme="light"] .sos-cd-ring span{text-shadow:none}
+[data-theme="light"] .sos-cd-cancel,[data-theme="light"] .sos-act-safe{background:#fff;box-shadow:0 10px 24px -16px rgba(60,40,160,.45)}
+[data-theme="light"] .sos-act-badge{box-shadow:0 12px 30px -10px rgba(201,37,59,.55)}
+[data-theme="light"] .sos-act-call112{box-shadow:0 14px 28px -12px rgba(201,37,59,.55)}
+[data-theme="light"] .sos-act-list li,[data-theme="light"] .sos-act-note,[data-theme="light"] .sos-act-map-fallback{background:#fff}
+[data-theme="light"] .sos-act-list li.done{background:rgba(7,114,90,.08);border-color:rgba(7,114,90,.35)}
+[data-theme="light"] .sos-act-list li.done::before{background:var(--green) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M4 8.4l2.6 2.6L12 5.6' fill='none' stroke='%23fff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center/16px no-repeat}
+[data-theme="light"] .sos-act-list li.running{border-color:rgba(7,114,90,.35)}
+[data-theme="light"] .sos-act-list li.blocked{background:rgba(245,158,11,.14);border-color:rgba(180,110,0,.4)}
+[data-theme="light"] .call-opt-wa{color:#fff}   /* "Calling Mom" popup in the SOS flow: dark text on the darker light-theme green was 2.6:1 */
+
+/* Telegram in Share Location and Setup (FIX CP3). #share-card is a flex column (luxe.css): wa-section is order 1, adv-sms order 2, so this block sits right under WhatsApp. */
+#share-card .tg-share{order:1;display:flex;flex-direction:column;gap:12px;min-width:0}
+.tgs-head{display:flex;align-items:center;justify-content:space-between;gap:12px;font:600 var(--fs-body,16px)/1.3 var(--font-body)}
+.tgs-badge{font:500 var(--fs-cap,13px)/1.3 var(--font-body);color:var(--text-muted);text-align:right}
+.tg-token,.tgs-main{display:flex;flex-direction:column;gap:10px;min-width:0}
+.tg-token p{margin:0}
+.tg-token .sms-key-row{display:flex;align-items:center;min-width:0}
+.tg-token .sms-key-row .input-field{flex:1;min-width:0;min-height:48px}
+.tg-token .btn-save-key{flex:none;min-height:48px;min-width:72px}
+.ob-card .tg-box .tg-token .btn-save-key{border:0;border-radius:var(--radius-sm,12px);background:var(--accent);color:var(--accent-ink,#fff)}
+.tgs-linked{margin:0;font:600 15px/1.4 var(--font-body);color:var(--text-soft)}
+#tg-share :is(.btn-primary,.btn-secondary){width:100%;min-height:52px}
+#tg-share select{min-height:48px;width:100%}
+#tg-share .tgs-link{align-self:flex-start;min-height:48px;padding:0 4px;border:0;background:none;color:var(--accent);font:600 14px var(--font-body);text-decoration:underline;text-underline-offset:3px;cursor:pointer}
+#tg-share .tgs-link:disabled{opacity:.6}
+[data-theme="light"] #tg-share .tgs-link{color:var(--accent-text,var(--accent))}
+
+/* Contacts v3 (FIX CP6): one grid for every card (before: the primary card kept its buttons inline while the others wrapped them under
+   the name). >=406px: one row, the 2-3 actions are one segmented pill. <=405px: name row + actions row, same for every card (the card is 62px narrower than the screen).
+   :root:root beats the older flex rules above and in luxe.css. Targets stay 48 px. */
+:root:root .contact-item{display:grid;grid-template-columns:48px minmax(0,1fr) auto;align-items:center;column-gap:12px}
+:root:root .contact-item .contact-info{min-width:0}
+:root:root .contact-item .contact-name{flex-wrap:wrap;row-gap:2px}
+:root:root .contact-item .contact-name>span:first-child{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+:root:root .contact-item .contact-phone{overflow:hidden;text-overflow:ellipsis}
+:root:root .contact-item .contact-actions{gap:0;margin:0;border:1px solid var(--border-soft);border-radius:16px;background:color-mix(in srgb,var(--surface-3) 55%,transparent)}
+:root:root .contact-item .contact-action-btn{width:48px;min-width:0;height:48px;border:0;border-radius:0;background:none}
+:root:root .contact-item .contact-action-btn:first-child{border-radius:15px 0 0 15px}
+:root:root .contact-item .contact-action-btn:last-child{border-radius:0 15px 15px 0}
+:root:root .contact-item .contact-action-btn+.contact-action-btn{border-left:1px solid var(--border-soft)}
+:root:root .contact-item .contact-action-btn:hover:not(:active){transform:none;background:color-mix(in srgb,var(--accent) 16%,transparent)}
+:root:root .contact-item .contact-action-btn.danger:hover:not(:active){background:color-mix(in srgb,var(--red) 16%,transparent)}
+:root:root .contact-item .contact-tg{grid-column:1/-1}
+@media (max-width:405px){
+  :root:root .contact-item{grid-template-columns:48px minmax(0,1fr)}
+  :root:root .contact-item .contact-actions{grid-column:1/-1;justify-self:end;margin-top:4px}
+}
+
+/* FIX CP7 · Tools: duration chips (same sliding lens as Track) + the idle timer ring. luxe.css untouched. */
+.tm-chips{--n:4;--i:0;position:relative;isolation:isolate;display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:4px;padding:4px;border:1px solid var(--border-soft);border-radius:99px;background:var(--inset-bg);box-shadow:var(--inset)}
+.tm-chips::before{content:'';position:absolute;z-index:-1;top:4px;bottom:4px;left:4px;width:calc((100% - 8px - (var(--n) - 1) * 4px) / var(--n));border-radius:99px;transform:translateX(calc(var(--i) * (100% + 4px)));transition:transform var(--t-slow) var(--spring);background:linear-gradient(160deg,color-mix(in srgb,var(--accent) 38%,#0000),color-mix(in srgb,var(--accent) 12%,#0000));box-shadow:inset 0 1px 0 #ffffff38,0 8px 20px -10px var(--accent-2)}
+.tm-chip{display:flex;align-items:center;justify-content:center;min-height:48px;padding:6px 4px;border:0;border-radius:99px;background:none;box-shadow:none;color:var(--text-muted);font:600 14px/1.2 var(--font-body);white-space:nowrap;cursor:pointer}
+.tm-chip.active{color:var(--text)}
+.tm-chip:active{transform:scale(.97)}
+.tm-chip:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.tm-cap{display:block;margin:0 0 8px 4px;font:500 13px/1.3 var(--font-body);color:var(--text-muted)}
+.tm-idle{--s:min(52vw,188px);position:relative;isolation:isolate;display:grid;place-items:center;width:var(--s);height:var(--s);margin:4px auto}
+.tm-idle::before{content:'';position:absolute;inset:0;border-radius:50%;background:conic-gradient(var(--accent) 360deg,var(--border-soft) 0);-webkit-mask:radial-gradient(farthest-side,#0000 calc(100% - 10px),#000 calc(100% - 9px));mask:radial-gradient(farthest-side,#0000 calc(100% - 10px),#000 calc(100% - 9px))}
+.tm-idle::after{content:'';position:absolute;inset:0;z-index:-1;border-radius:50%;box-shadow:0 0 44px -10px color-mix(in srgb,var(--accent) 42%,#0000)}
+.tm-idle b{position:relative;font:500 44px/1 var(--font-mono);font-variant-numeric:tabular-nums;color:var(--text)}
+#tab-tools #fake-caller-input,#tab-tools .tm-field{grid-column:1/-1}
+#tab-tools .card:has(#timer-display:not(.hidden)) :is(.tm-idle,.tm-chips){display:none}
+@media (prefers-reduced-motion:reduce){.tm-chips::before{transition:none}.tm-chip:active{transform:none}}
+
+/* FIX CP8 · small polish: Track clutter, Home chip row centred, settings danger row, SOS pill feather. luxe.css untouched. */
+:root:root #tab-safety .audio-rec-label{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap;border:0}
+:root:root .status-row{padding-right:14px}
+:root:root .status-row>.chip:first-child{margin-left:auto}
+:root:root .status-row>.chip:last-child{margin-right:auto}
+:root{--danger-soft:#E56788}
+:root[data-theme="light"]{--danger-soft:#A12B4F}
+:root:root .sheet button.btn-danger{color:var(--danger-soft)}
+:root:root .sheet button.btn-danger::after{background:var(--danger-soft)}
+:root:root .sos-pill{box-shadow:0 16px 30px -12px #ff4d6abf,inset 0 1px 0 #ffffff61,0 0 26px 16px color-mix(in srgb,var(--bg-deep) 88%,#0000)}
+
+/* FIX CP9 · Telegram made easy: guided bot setup (3 steps, Open @BotFather, one Paste button) + the test-message row. luxe.css untouched. */
+.tg-lead{margin:0;font:500 14px/1.5 var(--font-body);color:var(--text-soft)}
+.tg-steps{list-style:none;counter-reset:tgs;margin:0;padding:0;display:grid;gap:10px}
+.tg-steps li{counter-increment:tgs;display:grid;grid-template-columns:28px minmax(0,1fr);gap:12px;align-items:start;font:500 14px/1.5 var(--font-body);color:var(--text)}
+.tg-steps li::before{content:counter(tgs);display:grid;place-items:center;width:28px;height:28px;border-radius:50%;background:color-mix(in srgb,var(--accent) 18%,#0000);color:var(--accent);font:700 13px/1 var(--font-body)}
+[data-theme="light"] .tg-steps li::before{color:var(--accent-text,var(--accent))}
+.tg-open{display:flex;align-items:center;justify-content:center;min-height:52px;text-decoration:none;text-align:center}
+.ob-card .tg-box .tg-open{border-radius:14px;background:transparent;color:var(--text);border:1px solid var(--border)}
+.tg-token>.btn-primary{width:100%;min-height:52px}
+.tg-token details.tg-more summary{margin-top:2px}
+.tg-box #ct-tg-done{display:flex;flex-direction:column;gap:10px}
+.tg-box #ct-tg-done .btn-secondary{min-height:52px;width:100%}
+
+/* FIX CP10 · premium finish: Track status hero, own dropdown arrows, header depth on scroll, first-run emblem. luxe.css untouched. */
+/* Track: the tracker status is the hero (ring + pin, same ring family as Home and Tools). The pill stays the one element script.js flips on/off. */
+:root:root #tab-safety .tracker-pill{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;width:100%;min-height:0;padding:4px 0 0;border:0;border-radius:0;background:none;box-shadow:none;text-align:center}
+:root:root #tab-safety .tracker-pill .tracker-dot{--rc:color-mix(in srgb,var(--text-muted) 38%,#0000);position:relative;flex:none;width:104px;height:104px;border-radius:50%;color:var(--text-muted);background:radial-gradient(120% 120% at 28% 16%,color-mix(in srgb,var(--text-muted) 20%,#0000),color-mix(in srgb,var(--text-muted) 3%,#0000) 70%);box-shadow:inset 0 0 0 4px var(--rc),inset 0 1px 0 #ffffff1f;animation:none}
+:root:root #tab-safety .tracker-pill .tracker-dot::before{content:'';position:absolute;inset:0;margin:auto;width:42px;height:42px;background:currentColor;-webkit-mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z'/%3E%3Ccircle cx='12' cy='10' r='3'/%3E%3C/svg%3E") center/contain no-repeat;mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z'/%3E%3Ccircle cx='12' cy='10' r='3'/%3E%3C/svg%3E") center/contain no-repeat}
+:root:root #tab-safety .tracker-pill.on{background:none;border:0;box-shadow:none}
+:root:root #tab-safety .tracker-pill.on .tracker-dot{--rc:var(--green);color:var(--green);background:radial-gradient(120% 120% at 28% 16%,color-mix(in srgb,var(--green) 26%,#0000),color-mix(in srgb,var(--green) 5%,#0000) 70%);box-shadow:inset 0 0 0 4px var(--rc),inset 0 1px 0 #ffffff24,0 0 40px -8px var(--green)}
+:root:root #audio-duration-chips .duration-chip{white-space:nowrap;padding-inline:2px;min-width:0}
+/* dropdowns: the app's own chevron instead of the browser's default arrow (Translate languages, Share Location) */
+:root:root select.select-field:not(#x){-webkit-appearance:none;appearance:none;padding-right:46px;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23A9A3CE' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right 16px center;background-size:18px}
+:root:root[data-theme="light"] select.select-field:not(#x){background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23585080' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E")}
+/* header: depth appears only once content scrolls under it (scroll-driven; browsers without it keep the flat header) */
+@supports (animation-timeline:scroll()){
+  @keyframes lx-hdr{from{box-shadow:0 0 0 0 #0000}to{box-shadow:0 12px 26px -16px var(--hdr-sh,#000000c0)}}
+  :root:root .app-header{animation:lx-hdr linear both;animation-timeline:scroll(root block);animation-range:0 56px}
+  :root:root[data-theme="light"] .app-header{--hdr-sh:#2a1f6a4d}
+}
+@media (prefers-reduced-motion:reduce){:root:root .app-header{animation:none}}
+/* first-run setup: the brand shield as a glass outline in the empty space, brighter with each step. Only the short steps (first and last) show it; the Telegram and permission steps are dense. */
+.ob-card:has(.ob-dots){position:relative;isolation:isolate}
+.ob-card:has(.ob-dots)::after{content:'';position:absolute;z-index:-1;left:50%;top:66%;width:min(60%,228px);aspect-ratio:344/392;transform:translate(-50%,-50%);background:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='84 66 344 392'%3E%3Cdefs%3E%3ClinearGradient id='f' x1='0' y1='0' x2='0' y2='1'%3E%3Cstop offset='0' stop-color='%239B86FF' stop-opacity='.22'/%3E%3Cstop offset='1' stop-color='%236B4DF0' stop-opacity='.03'/%3E%3C/linearGradient%3E%3C/defs%3E%3Cpath d='M256 92 384 140Q402 147 402 166V258C402 330 322 388 256 428 190 388 110 330 110 258V166Q110 147 128 140Z' fill='url(%23f)' stroke='%23C9BBFF' stroke-opacity='.62' stroke-width='6' stroke-linejoin='round'/%3E%3Cpath d='M194 256 236 296 322 206' fill='none' stroke='%23DCD3FF' stroke-opacity='.55' stroke-width='30' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center/contain no-repeat;opacity:calc(.55 + var(--ob-p,.25) * .45);filter:drop-shadow(0 0 30px #9b7dff4d);pointer-events:none}
+[data-theme="light"] .ob-card:has(.ob-dots)::after{background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='84 66 344 392'%3E%3Cdefs%3E%3ClinearGradient id='f' x1='0' y1='0' x2='0' y2='1'%3E%3Cstop offset='0' stop-color='%237A63F0' stop-opacity='.22'/%3E%3Cstop offset='1' stop-color='%235B45E0' stop-opacity='.03'/%3E%3C/linearGradient%3E%3C/defs%3E%3Cpath d='M256 92 384 140Q402 147 402 166V258C402 330 322 388 256 428 190 388 110 330 110 258V166Q110 147 128 140Z' fill='url(%23f)' stroke='%235B45E0' stroke-opacity='.42' stroke-width='6' stroke-linejoin='round'/%3E%3Cpath d='M194 256 236 296 322 206' fill='none' stroke='%235B45E0' stroke-opacity='.38' stroke-width='30' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");filter:drop-shadow(0 0 26px #7a63f033)}
+.ob-card[data-n="1"]:has(.ob-dots)::after,.ob-card[data-n="2"]:has(.ob-dots)::after{display:none}
+
+/* FIX CP11 · no more system dialogs (own confirmation sheet), quiet text buttons, a tidier incident log. luxe.css untouched. */
+.cf-sheet{gap:10px}
+.cf-title{margin:10px 0 0;font:600 24px/1.25 var(--font-display);color:var(--text);text-wrap:balance}
+.cf-sheet p{margin:0 0 6px;font:500 15px/1.5 var(--font-body);color:var(--text-soft);text-wrap:pretty}
+.cf-go,.cf-no{display:flex;align-items:center;justify-content:center;width:100%;min-height:56px;padding:0 20px;border-radius:var(--radius);font:700 16px/1 var(--font-body);cursor:pointer;transition:transform .15s ease-out}
+.cf-go{border:1px solid color-mix(in srgb,var(--danger-soft) 48%,#0000);background:color-mix(in srgb,var(--danger-soft) 14%,#0000);color:#F07A98}
+[data-theme="light"] .cf-go{color:var(--danger-soft)}
+.cf-no{border:1px solid var(--border);background:transparent;color:var(--text)}
+.cf-go:active,.cf-no:active{transform:scale(.98)}
+.cf-go:focus-visible,.cf-no:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+/* Telegram text buttons: no underline, a chevron says "tap" */
+:root:root #tg-share .tgs-link{display:inline-flex;align-items:center;gap:6px;margin-left:-14px;padding:0 14px;border-radius:12px;text-decoration:none}
+:root:root #tg-share .tgs-link::after{content:'\203A';font-size:20px;line-height:1;opacity:.75}
+:root:root #tg-share .tgs-link:active{background:color-mix(in srgb,var(--accent) 14%,#0000)}
+/* incident log: title and time never break mid-text; coordinates are a proper 48 px chip, not a bare underlined link */
+:root:root .tl-head{flex-wrap:wrap;align-items:baseline;gap:2px 12px}
+:root:root .tl-head>*{white-space:nowrap}
+:root:root .tl-loc{display:inline-flex;align-self:flex-start;align-items:center;gap:8px;min-height:48px;margin:4px 0 2px -4px;padding:0 14px;border-radius:12px;text-decoration:none;font-weight:600;color:var(--accent-text,var(--accent));background:color-mix(in srgb,var(--accent) 10%,#0000)}
+:root:root .tl-loc::before{content:'';flex:none;width:15px;height:15px;background:currentColor;-webkit-mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z'/%3E%3Ccircle cx='12' cy='10' r='3'/%3E%3C/svg%3E") center/contain no-repeat;mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z'/%3E%3Ccircle cx='12' cy='10' r='3'/%3E%3C/svg%3E") center/contain no-repeat}
+:root:root .tl-loc::after{content:'\2197';font-size:13px;opacity:.8}
+:root:root .card:has(#incident-list) .row-actions .btn-primary{flex-grow:1.35}
+:root:root .card:has(#incident-list) .row-actions .btn-primary,:root:root .card:has(#incident-list) .row-actions .btn-secondary{white-space:nowrap;padding-inline:12px}
