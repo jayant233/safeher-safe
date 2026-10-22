@@ -31,5 +31,5 @@ Then open <http://localhost:8000>.
 
 ## Deployment
 
-The app is deployed on Vercel from the `main` branch of
+The app is deployed on Vercel from the `master` branch of
 [`jayant233/safeher-women-safety-app`](https://github.com/jayant233/safeher-women-safety-app).
