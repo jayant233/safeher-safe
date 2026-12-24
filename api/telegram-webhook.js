@@ -1,14 +1,12 @@
 /* SafeHer Telegram Webhook (Vercel serverless function, CommonJS, Node 24+).
    Handles:
      1) Incoming Telegram updates (verified via X-Telegram-Bot-Api-Secret-Token):
-        /start <code>  -> links contact in private Vercel Blob + replies immediately with welcome & actions
-        /start         -> welcomes user + Open SafeHer button + helplines + guide
-        /status        -> shows whether this chat is connected to SafeHer
-        /helplines     -> India emergency helpline numbers
-        /app           -> launches SafeHer web app
-        /help          -> guide to commands & alerts
-        /unlink        -> confirm & disconnect alerts on this chat
-        callback_query -> ack (Acknowledge SOS), helplines, howto, unlink_confirm, unlink_cancel
+        - ANY message containing a SafeHer invite link or code (deep link /start <code>, pasted URL,
+          pasted invite message, "start <code>", "start=<code>", or raw sh... code) -> links immediately!
+        - /start or "start" or /connect -> welcomes user + generates a 6-digit one-time connect code
+          they can enter directly in SafeHer (great for Telegram Web where deep links can be stripped!)
+        - /status, /helplines, /app, /help, /unlink (with or without leading "/")
+        - callback_query -> ack (Acknowledge SOS), new_code, helplines, howto, unlink_confirm, unlink_cancel
      2) Authenticated one-time setup (POST with X-SafeHer-Setup matching TELEGRAM_WEBHOOK_SECRET):
         registers webhook URL, bot commands, descriptions, and persistent "Open SafeHer" menu button. */
 'use strict';
@@ -24,7 +22,8 @@ const TOKEN_RE = /^\d{3,}:[A-Za-z0-9_-]{20,}$/;
 const CODE_RE = /^[A-Za-z0-9_-]{8,64}$/;
 
 const COMMANDS = [
-  { command: 'start', description: 'Connect to SafeHer & get started' },
+  { command: 'start', description: 'Connect to SafeHer & get a 6-digit code' },
+  { command: 'connect', description: 'Get a fresh 6-digit code to link SafeHer' },
   { command: 'status', description: 'Check your SafeHer connection status' },
   { command: 'helplines', description: 'India emergency helpline numbers' },
   { command: 'app', description: 'Open the SafeHer Safety App' },
@@ -46,26 +45,30 @@ const HELPLINES_TEXT = [
 ].join('\n');
 
 const HOWTO_TEXT = [
-  '\uD83D\uDD17 How to Connect SafeHer to Telegram',
+  '\uD83D\uDD17 How to Connect SafeHer to Telegram (3 easy ways)',
   '',
-  '1. Open SafeHer: ' + APP_URL,
-  '2. Go to Contacts \u2192 tap "Add Telegram" next to a trusted contact (or open Share Location \u2192 "Link on Telegram").',
-  '3. Send that personal invite link to your family member or friend and ask them to tap START.',
+  'Way 1 (Fastest — 6-digit code):',
+  'Tap /connect here to get a 6-digit code, then enter that code in SafeHer \u2192 Contacts \u2192 Add Telegram.',
   '',
-  'Once they tap START, SafeHer links them automatically in seconds \u2014 no API keys or setup required.'
+  'Way 2 (Paste invite link here):',
+  'Copy the invite link from SafeHer and paste it straight into this chat — it connects automatically!',
+  '',
+  'Way 3 (1-tap link):',
+  'Tap a SafeHer invite link from WhatsApp or SafeHer and press START.'
 ].join('\n');
 
 const HELP_TEXT = [
   '\uD83D\uDEE1\uFE0F SafeHer Alert Bot \u2014 Commands',
   '',
-  '/start \u2014 Connect as a trusted contact & welcome guide',
+  '/start \u2014 Welcome & instant 6-digit connect code',
+  '/connect \u2014 Generate a fresh 6-digit connect code',
   '/status \u2014 Check whether this chat is linked to SafeHer',
   '/helplines \u2014 Quick list of emergency helpline numbers',
   '/app \u2014 Open the SafeHer web app',
   '/unlink \u2014 Disconnect alerts on this chat',
   '/help \u2014 Show this help message',
   '',
-  'When an SOS is triggered in SafeHer, linked contacts receive an instant alert message, a live moving GPS pin, and a quick Acknowledge button.'
+  'Tip: You can also paste any SafeHer invite link directly into this chat to connect immediately.'
 ].join('\n');
 
 function recordMetric(name, value, attrs) {
@@ -73,6 +76,7 @@ function recordMetric(name, value, attrs) {
 }
 
 function clean(v) { return String(v || '').trim().replace(/^["']+|["']+$/g, ''); }
+function escHtml(s) { return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
 
 function safeEq(a, b) {
   const sa = String(a || ''), sb = String(b || '');
@@ -118,13 +122,61 @@ async function delPath(pathname) {
   try { await blobDel(pathname); } catch (e) {}
 }
 
+/* Extracts a SafeHer invite code from ANY user message format:
+   - "/start shXXXX" or "/start@bot shXXXX" or "start shXXXX" or "start=shXXXX"
+   - Pasted URL "https://t.me/safeheralert_bot?start=shXXXX" or "tg://resolve?...&start=shXXXX"
+   - Pasted full WhatsApp invite text containing the URL or code
+   - Raw SafeHer code "shXXXXXXXXXXXXXXXXXXXX" (always starts with "sh" + 12..62 alnum chars) */
+function extractInviteCode(text) {
+  const s = String(text || '').trim();
+  if (!s) return null;
+  const mStart = s.match(/^\/?start(?:@[a-z0-9_]+)?[\s=]+([A-Za-z0-9_-]{8,64})\b/i);
+  if (mStart && CODE_RE.test(mStart[1])) return mStart[1];
+  const mQuery = s.match(/[?&]start=([A-Za-z0-9_-]{8,64})/i);
+  if (mQuery && CODE_RE.test(mQuery[1])) return mQuery[1];
+  const mRaw = s.match(/\b(sh[A-Za-z0-9]{12,62})\b/);
+  if (mRaw && CODE_RE.test(mRaw[1])) return mRaw[1];
+  return null;
+}
+
+async function issuePin(chatId, firstName, username) {
+  const pin = String(crypto.randomInt(100000, 1000000));
+  await putJson('pins/' + pin + '.json', { chatId, name: firstName, username, createdAt: Date.now() });
+  return pin;
+}
+
 function mainButtons() {
   return {
     inline_keyboard: [
       [{ text: '\uD83D\uDEE1\uFE0F Open SafeHer App', web_app: { url: APP_URL } }],
-      [{ text: '\uD83D\uDCDE Emergency Helplines', callback_data: 'helplines' }, { text: '\u2753 How to Connect', callback_data: 'howto' }]
+      [{ text: '\uD83D\uDD11 New 6-digit Code', callback_data: 'new_code' }, { text: '\uD83D\uDCDE Helplines', callback_data: 'helplines' }],
+      [{ text: '\u2753 How to Connect', callback_data: 'howto' }]
     ]
   };
+}
+
+async function sendConnectPin(tg, chatId, firstName, username, isWelcome) {
+  const pin = await issuePin(chatId, firstName, username);
+  const heading = isWelcome
+    ? '\uD83D\uDEE1\uFE0F <b>Welcome to SafeHer Alert, ' + escHtml(firstName) + '!</b>'
+    : '\uD83D\uDD11 <b>Your SafeHer Connect Code</b>';
+  const msg = [
+    heading,
+    '',
+    'Your 6-digit connect code (tap to copy):',
+    '<code>' + pin + '</code>',
+    '<i>Valid for 15 minutes</i>',
+    '',
+    '<b>How to link in seconds:</b>',
+    '1\uFE0F\u20E3 In SafeHer \u2192 <b>Add Telegram</b>, enter code <code>' + pin + '</code> and tap <b>Connect</b>.',
+    '2\uFE0F\u20E3 <i>Or</i> copy your invite link from SafeHer and paste it right here in this chat!'
+  ].join('\n');
+  await tg('sendMessage', {
+    chat_id: chatId,
+    text: msg,
+    parse_mode: 'HTML',
+    reply_markup: mainButtons()
+  });
 }
 
 async function runSetup(token, secret) {
@@ -141,7 +193,7 @@ async function runSetup(token, secret) {
     short_description: "Instant SOS alerts & live location sharing for SafeHer Women's Safety App."
   });
   await tg('setMyDescription', {
-    description: 'SafeHer Alert connects trusted family & friends to SafeHer (' + APP_URL + '). When an SOS is triggered, you receive instant emergency alerts, live moving GPS location, and quick action buttons right here in Telegram.'
+    description: 'SafeHer Alert connects trusted family & friends to SafeHer (' + APP_URL + '). Tap Start for an instant 6-digit connect code, or paste your SafeHer invite link right here.'
   });
   await tg('setChatMenuButton', {
     menu_button: { type: 'web_app', text: 'Open SafeHer', web_app: { url: APP_URL } }
@@ -157,48 +209,43 @@ async function handleMessage(tg, m) {
   const rawText = typeof m.text === 'string' ? m.text.trim() : '';
   if (!rawText) return 'ignored';
 
-  const parts = rawText.split(/\s+/);
-  const cmd = parts[0].toLowerCase().replace(/@[a-z0-9_]+$/i, '');
-  const arg = parts[1] || '';
-
-  if (cmd === '/start' && arg && CODE_RE.test(arg)) {
+  /* 1. Check for ANY invite code (deep link /start <code>, pasted t.me URL, or raw sh... code) */
+  const inviteCode = extractInviteCode(rawText);
+  if (inviteCode) {
     const now = new Date().toISOString();
     const record = { chatId, name: firstName, username, linkedAt: now };
     await Promise.all([
-      putJson('links/' + arg + '.json', record),
-      putJson('chats/' + chatId + '.json', Object.assign({ linked: true, lastCode: arg }, record))
+      putJson('links/' + inviteCode + '.json', record),
+      putJson('chats/' + chatId + '.json', Object.assign({ linked: true, lastCode: inviteCode }, record))
     ]);
     await tg('sendMessage', {
       chat_id: chatId,
       text: [
         '\u2705 Connected, ' + firstName + '!',
         '',
-        'You are now a SafeHer trusted contact. Whenever an SOS alert or live location is shared with you, it will appear right here with a live map and quick actions.',
+        'You are now linked to SafeHer as a trusted contact. Go back to SafeHer — it will update automatically in a few seconds (or tap "Check now").',
         '',
-        'Tip: Keep notifications enabled for this chat so you never miss an alert. Use /help anytime to see available commands.'
+        'Whenever an SOS alert or live location is shared, it will appear right here with a live map and quick actions.'
       ].join('\n'),
       reply_markup: mainButtons()
     });
     return 'start_link';
   }
 
-  if (cmd === '/start') {
-    await tg('sendMessage', {
-      chat_id: chatId,
-      text: [
-        '\uD83D\uDEE1\uFE0F Welcome to SafeHer Alert, ' + firstName + '!',
-        '',
-        'SafeHer sends instant SOS alerts and live moving GPS locations directly to trusted contacts on Telegram \u2014 no API keys or setup needed.',
-        '',
-        '\u2022 Invited by someone? Ask them for their SafeHer invite link and tap it to connect automatically.',
-        '\u2022 Using SafeHer yourself? Tap "Open SafeHer App" below and link your trusted contacts in Contacts or Share Location.'
-      ].join('\n'),
-      reply_markup: mainButtons()
-    });
+  /* 2. Normalize command (accept both "/start" and plain "start") */
+  const firstWord = rawText.split(/\s+/)[0].toLowerCase().replace(/^\/+/, '').replace(/@[a-z0-9_]+$/i, '');
+
+  if (firstWord === 'start' || firstWord === 'hi' || firstWord === 'hello') {
+    await sendConnectPin(tg, chatId, firstName, username, true);
     return 'start_plain';
   }
 
-  if (cmd === '/status') {
+  if (firstWord === 'connect' || firstWord === 'link' || firstWord === 'code' || firstWord === 'pin') {
+    await sendConnectPin(tg, chatId, firstName, username, false);
+    return 'connect_pin';
+  }
+
+  if (firstWord === 'status') {
     const info = await getJson('chats/' + chatId + '.json');
     if (info && info.linked) {
       const when = info.linkedAt ? new Date(info.linkedAt).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : 'recently';
@@ -208,29 +255,26 @@ async function handleMessage(tg, m) {
         reply_markup: {
           inline_keyboard: [
             [{ text: '\uD83D\uDEE1\uFE0F Open SafeHer App', web_app: { url: APP_URL } }],
+            [{ text: '\uD83D\uDD11 Link another device (6-digit code)', callback_data: 'new_code' }],
             [{ text: '\uD83D\uDD0C Unlink this chat', callback_data: 'unlink_ask' }]
           ]
         }
       });
     } else {
-      await tg('sendMessage', {
-        chat_id: chatId,
-        text: '\u26AA Not linked yet\n\nTo connect, open a SafeHer invite link sent by someone you trust, or open SafeHer below to link your own phone.',
-        reply_markup: mainButtons()
-      });
+      await sendConnectPin(tg, chatId, firstName, username, false);
     }
     return 'status';
   }
 
-  if (cmd === '/helplines') {
+  if (firstWord === 'helplines' || firstWord === 'emergency' || firstWord === '112') {
     await tg('sendMessage', { chat_id: chatId, text: HELPLINES_TEXT, reply_markup: { inline_keyboard: [[{ text: '\uD83D\uDEE1\uFE0F Open SafeHer App', web_app: { url: APP_URL } }]] } });
     return 'helplines';
   }
 
-  if (cmd === '/app') {
+  if (firstWord === 'app' || firstWord === 'open') {
     await tg('sendMessage', {
       chat_id: chatId,
-      text: '\uD83D\uDEE1\uFE0F Launch SafeHer\n\nOpen inside Telegram or in your mobile browser (recommended for phone calls, camera, and GPS permissions):',
+      text: '\uD83D\uDEE1\uFE0F Launch SafeHer\n\nOpen inside Telegram or in your browser (recommended for phone calls, camera, and GPS permissions):',
       reply_markup: {
         inline_keyboard: [
           [{ text: '\uD83D\uDEE1\uFE0F Open in Telegram', web_app: { url: APP_URL } }],
@@ -241,15 +285,15 @@ async function handleMessage(tg, m) {
     return 'app';
   }
 
-  if (cmd === '/help') {
+  if (firstWord === 'help' || firstWord === 'commands') {
     await tg('sendMessage', { chat_id: chatId, text: HELP_TEXT, reply_markup: mainButtons() });
     return 'help';
   }
 
-  if (cmd === '/unlink') {
+  if (firstWord === 'unlink' || firstWord === 'disconnect') {
     await tg('sendMessage', {
       chat_id: chatId,
-      text: 'Do you want to mark this chat as unlinked from SafeHer? You can reconnect anytime using a new invite link.',
+      text: 'Do you want to mark this chat as unlinked from SafeHer? You can reconnect anytime with /connect or an invite link.',
       reply_markup: {
         inline_keyboard: [[
           { text: 'Yes, unlink', callback_data: 'unlink_confirm' },
@@ -262,7 +306,7 @@ async function handleMessage(tg, m) {
 
   await tg('sendMessage', {
     chat_id: chatId,
-    text: 'I received your message! Use /help to see commands, /helplines for emergency numbers, or open SafeHer below.',
+    text: 'To connect this chat to SafeHer, tap "New 6-digit Code" below (or send /connect), or paste your SafeHer invite link right here.\n\nUse /help for all commands or /helplines for emergency numbers.',
     reply_markup: mainButtons()
   });
   return 'text_fallback';
@@ -274,10 +318,17 @@ async function handleCallback(tg, cq) {
   const chatId = cq.message && cq.message.chat && Number(cq.message.chat.id);
   const msgId = cq.message && cq.message.message_id;
   const who = String((cq.from && cq.from.first_name) || 'Contact').slice(0, 32);
+  const uname = String((cq.from && cq.from.username) || '').slice(0, 40);
 
   if (data === 'acked') {
     await tg('answerCallbackQuery', { callback_query_id: id, text: 'Already acknowledged.' });
     return 'cb_acked';
+  }
+
+  if (data === 'new_code') {
+    await tg('answerCallbackQuery', { callback_query_id: id, text: 'Generating 6-digit code...' });
+    if (chatId) await sendConnectPin(tg, chatId, who, uname, false);
+    return 'cb_new_code';
   }
 
   if (data === 'ack') {
@@ -305,7 +356,7 @@ async function handleCallback(tg, cq) {
 
   if (data === 'howto') {
     await tg('answerCallbackQuery', { callback_query_id: id });
-    if (chatId) await tg('sendMessage', { chat_id: chatId, text: HOWTO_TEXT, reply_markup: { inline_keyboard: [[{ text: '\uD83D\uDEE1\uFE0F Open SafeHer App', web_app: { url: APP_URL } }]] } });
+    if (chatId) await tg('sendMessage', { chat_id: chatId, text: HOWTO_TEXT, reply_markup: mainButtons() });
     return 'cb_howto';
   }
 
@@ -325,7 +376,7 @@ async function handleCallback(tg, cq) {
     await tg('answerCallbackQuery', { callback_query_id: id, text: 'Unlinked.' });
     if (chatId) {
       await delPath('chats/' + chatId + '.json');
-      await tg('sendMessage', { chat_id: chatId, text: '\uD83D\uDD15 This chat has been unlinked. To also stop future alerts from a device, ask the SafeHer user to remove this contact or block this bot. You can reconnect anytime with a new invite link.' });
+      await tg('sendMessage', { chat_id: chatId, text: '\uD83D\uDD15 This chat has been unlinked. To also stop future alerts from a device, ask the SafeHer user to remove this contact or block this bot. You can reconnect anytime with /connect.' });
     }
     return 'cb_unlink_confirm';
   }

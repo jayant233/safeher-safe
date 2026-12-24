@@ -2,12 +2,12 @@
    Env vars (Vercel > Project > Settings > Environment Variables):
      TELEGRAM_BOT_TOKEN       token from @BotFather. Lives ONLY here, never in client code or git.
      BLOB_READ_WRITE_TOKEN    private Vercel Blob store for webhook-backed invite linking.
-   POST + JSON: { "action": "info" | "link-status" | "send" | "live-start" | "live-update" | "live-stop", ... }
+   POST + JSON: { "action": "info" | "link-status" | "claim-pin" | "send" | "live-start" | "live-update" | "live-stop", ... }
    Replies are { ok: true, ... } or { ok: false, error: "<code>" }. Message text and the token are never logged.
    GET /api/telegram is a health check: { ok, configured, botUsername, webhookActive, mode, hint }. */
 'use strict';
 
-const { get: blobGet } = require('@vercel/blob');
+const { get: blobGet, put: blobPut, del: blobDel } = require('@vercel/blob');
 let metric = null;
 try { ({ metric } = require('@vercel/functions')); } catch (e) { metric = null; }
 
@@ -16,8 +16,9 @@ const ALLOWED_HOSTS = ['safeher-safe.vercel.app', 'safeher-safety-app.vercel.app
 const HOST_RE = /^safeher-(?:safe|safety-app|safety)-[a-z0-9-]+-bjayant231-9410s-projects\.vercel\.app$/;
 const TOKEN_RE = /^\d{3,}:[A-Za-z0-9_-]{20,}$/;
 const MAPS_RE = /https:\/\/www\.google\.com\/maps\S+/;
+const PIN_TTL_MS = 15 * 60 * 1000;
 let me = null; /* module-scope cache of getMe: { token, username } */
-const ACTIONS = ['info', 'link-status', 'send', 'live-start', 'live-update', 'live-stop'];
+const ACTIONS = ['info', 'link-status', 'claim-pin', 'send', 'live-start', 'live-update', 'live-stop'];
 const CONFIRM_TEXT = '\u2705 You\u2019re now a SafeHer trusted contact. If the person who invited you ever sends an SOS, you will hear about it here.';
 
 function recordMetric(name, value, attrs) {
@@ -68,22 +69,25 @@ async function botUsername(tg, token, fresh) {
   return r.username;
 }
 
-async function readLinkFromBlob(code) {
+async function readBlobJson(pathname) {
   try {
-    const res = await blobGet('links/' + code + '.json', { access: 'private', useCache: false });
+    const res = await blobGet(pathname, { access: 'private', useCache: false });
     if (!res || res.statusCode !== 200 || !res.stream) return null;
-    const raw = await new Response(res.stream).text();
-    const data = JSON.parse(raw);
-    if (data && isChatId(data.chatId)) {
-      return { chatId: Number(data.chatId), name: String(data.name || '').slice(0, 40) };
-    }
-    return null;
+    return JSON.parse(await new Response(res.stream).text());
   } catch (e) {
     const msg = String((e && e.message) || '');
     if (/not found|404|BlobNotFound/i.test(msg) || (e && e.status === 404)) return null;
     console.error('telegram blob read:', msg.slice(0, 120));
     return null;
   }
+}
+
+async function readLinkFromBlob(code) {
+  const data = await readBlobJson('links/' + code + '.json');
+  if (data && isChatId(data.chatId)) {
+    return { chatId: Number(data.chatId), name: String(data.name || '').slice(0, 40) };
+  }
+  return null;
 }
 
 /* Fallback polling only when no Blob store is attached (e.g., local non-webhook test). */
@@ -183,6 +187,35 @@ module.exports = async function handler(req, res) {
         }
         recordMetric('safeher.telegram.action', 1, { action: 'link-status', outcome: 'waiting' });
         return out(200, { ok: true, linked: false });
+      }
+
+      case 'claim-pin': {
+        const pin = String(b.pin || '').replace(/\D/g, '');
+        if (!/^\d{6}$/.test(pin)) return bad('pin');
+        if (!hasBlob()) return bad('not-configured', 503);
+        const data = await readBlobJson('pins/' + pin + '.json');
+        if (!data || !isChatId(data.chatId) || (Date.now() - Number(data.createdAt || 0) > PIN_TTL_MS)) {
+          recordMetric('safeher.telegram.action', 1, { action: 'claim-pin', outcome: 'invalid' });
+          return out(200, { ok: true, linked: false });
+        }
+        const chatId = Number(data.chatId);
+        const name = String(data.name || '').slice(0, 40);
+        const now = new Date().toISOString();
+        try { await blobDel('pins/' + pin + '.json'); } catch (e) {}
+        try {
+          await blobPut('chats/' + chatId + '.json', JSON.stringify({
+            chatId, name, username: String(data.username || ''), linked: true, linkedAt: now
+          }), { access: 'private', addRandomSuffix: false, allowOverwrite: true, contentType: 'application/json' });
+        } catch (e) {}
+        try {
+          await tg('sendMessage', {
+            chat_id: chatId,
+            text: CONFIRM_TEXT,
+            reply_markup: { inline_keyboard: [[{ text: '\uD83D\uDEE1\uFE0F Open SafeHer', url: APP_URL }, { text: '\uD83D\uDCDE Helplines', callback_data: 'helplines' }]] }
+          });
+        } catch (e) {}
+        recordMetric('safeher.telegram.action', 1, { action: 'claim-pin', outcome: 'linked' });
+        return out(200, { ok: true, linked: true, chatId, name });
       }
 
       case 'send': {
