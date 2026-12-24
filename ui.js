@@ -312,8 +312,8 @@
     { t: 'Add someone you trust', p: 'They are the first person SafeHer calls when you press SOS.',
       body: '<input id="ob-name" class="input-field" placeholder="Name, like Mom" autocomplete="name" aria-label="Contact name"><input id="ob-phone" class="input-field" type="tel" inputmode="tel" placeholder="Phone number" autocomplete="tel" aria-label="Phone number"><p class="field-error" id="ob-error" role="alert"></p>' },
     { id: 'tg', t: 'Add their Telegram',
-      p: () => obContact ? 'Telegram only lets SafeHer message ' + esc(obContact.name) + ' once they tap Start, so send them this link.' : 'Telegram only lets SafeHer message someone once they tap Start, so send them this link.',
-      body: '<div class="tg-box"><div id="ob-tg-status"></div>' + tgTokenUI('ob-tg') + '<div id="ob-tg-link" class="hidden"><button type="button" class="btn-primary" id="ob-tg-primary" data-tg="primary"></button><div class="tg-actions"><button type="button" class="btn-secondary" data-tg="app">Open Telegram</button><button type="button" class="btn-secondary" data-tg="check">Check now</button></div><p class="muted-text small" style="margin:8px 0 4px">Or send <b>/start</b> to @safeheralert_bot and enter the 6-digit code:</p><div class="sms-key-row"><input type="text" id="ob-tg-pin" class="input-field input-mono" inputmode="numeric" maxlength="6" placeholder="6-digit code" autocomplete="one-time-code" aria-label="6-digit Telegram code"><button type="button" class="btn-save-key" data-tg="pin">Connect</button></div><details class="tg-more" id="ob-tg-more"><summary>Other ways to send</summary><div class="tg-actions"><button type="button" class="btn-secondary" data-tg="copy">Copy link</button><button type="button" class="btn-secondary hidden" id="ob-tg-share" data-tg="share">Share</button></div><p class="muted-text small">Tip: On Telegram Web, you can also copy this link and paste it straight into @safeheralert_bot chat.</p><div id="ob-tg-note"></div></details></div><button type="button" class="btn-secondary hidden" id="ob-tg-replace" data-tg="replace">Replace</button></div>' },
+      p: () => obContact ? 'Connect ' + esc(obContact.name) + ' on @safeheralert_bot via 6-digit code or invite link.' : 'Connect on @safeheralert_bot via 6-digit code or invite link.',
+      body: '<div class="tg-box"><div id="ob-tg-status"></div><div id="ob-tg-pin-box" class="tg-pin-box"><div class="tg-pin-head"><span>Have a 6-digit code from @safeheralert_bot?</span><a href="https://t.me/safeheralert_bot" target="_blank" rel="noopener">Open bot ↗</a></div><div class="tg-pin-row"><input type="text" id="ob-tg-pin" class="input-field input-mono" inputmode="numeric" maxlength="8" placeholder="6-digit code" autocomplete="one-time-code" aria-label="6-digit Telegram code"><button type="button" class="tg-pin-btn" data-tg="pin">Connect</button></div></div>' + tgTokenUI('ob-tg') + '<div id="ob-tg-link" class="hidden"><button type="button" class="btn-primary" id="ob-tg-primary" data-tg="primary"></button><div class="tg-actions"><button type="button" class="btn-secondary" data-tg="app">Open Telegram</button><button type="button" class="btn-secondary" data-tg="check">Check now</button></div><details class="tg-more" id="ob-tg-more"><summary>Other ways to send</summary><div class="tg-actions"><button type="button" class="btn-secondary" data-tg="copy">Copy link</button><button type="button" class="btn-secondary hidden" id="ob-tg-share" data-tg="share">Share</button></div><p class="muted-text small">Tip: On Telegram Web, you can also copy this link and paste it straight into @safeheralert_bot chat.</p><div id="ob-tg-note"></div></details></div><button type="button" class="btn-secondary hidden" id="ob-tg-replace" data-tg="replace">Replace</button></div>' },
     { t: 'Allow what SOS needs', p: 'Your phone will ask for permission. SafeHer only uses these when you ask it to.',
       body: '<button class="btn-secondary" id="ob-loc" onclick="obAllow(\'loc\')">Allow location</button><p class="muted-text small">Lets your contacts see where you are.</p><button class="btn-secondary" id="ob-mic" onclick="obAllow(\'mic\')">Allow microphone</button><p class="muted-text small">For audio evidence and the translator.</p><button class="btn-secondary" id="ob-camera" onclick="obAllow(\'camera\')">Allow camera</button><p class="muted-text small">SOS takes photos with your camera as evidence.</p><button class="btn-secondary" id="ob-notifications" onclick="obAllow(\'notifications\')">Allow notifications</button><p class="muted-text small">Shows important SOS and safety updates.</p>' },
     { t: 'Practice once', p: 'SafeHer runs the SOS steps and sends your Telegram contact a short practice message, with no location and no emergency alert.',
@@ -371,7 +371,7 @@
   const tgNum = c => { let n = String((c && c.phone) || '').replace(/\D/g, ''); if (n.length === 10) n = '91' + n; return n; };
   const tgInvite = url => 'Please open this link and tap START so SafeHer can reach you in an emergency. A reply may take a moment.' + '\n' + url;
   const tgWait = name => name ? 'Waiting for ' + name + ' to tap Start. You can continue; SafeHer finishes linking in the background.' : 'Waiting for them to tap Start. You can continue; SafeHer finishes linking in the background.';
-  function tgView(v) { $('ob-tg-link').classList.toggle('hidden', v !== 'invite'); $('ob-tg-replace').classList.toggle('hidden', v !== 'linked'); }   /* none | invite | linked */
+  function tgView(v) { $('ob-tg-link').classList.toggle('hidden', v !== 'invite'); $('ob-tg-replace').classList.toggle('hidden', v !== 'linked'); const pb = $('ob-tg-pin-box'); if (pb) pb.classList.toggle('hidden', v === 'linked'); }   /* none | invite | linked */
   function tgReady(mine) {
     const c = tgContact();
     mine.mode = c && tgNum(c).length >= 7 ? 'wa' : navigator.share ? 'share' : 'copy';
@@ -424,9 +424,6 @@
     if (k === 'tsave') return tgTokenGo('ob-tg', ($('ob-tg-token-in') || {}).value, b, obTokenDone);
     if (k === 'tpaste') return tgPaste('ob-tg', b, obTokenDone);
     if (k === 'replace') return tgBegin(true);
-    if (!mine || !mine.u) return;
-    const u = mine.u, share = () => navigator.share({ text: tgInvite(u.webUrl) }).catch(err => { if (!err || err.name !== 'AbortError') setState(note, 'error', 'Could not open sharing. Use Copy link instead.'); });
-    const copy = lab => tgCopy(u.webUrl).then(() => { b.textContent = 'Link copied'; setTimeout(() => { if (b.isConnected) b.textContent = lab; }, 2000); }, () => setState(note, 'error', 'Could not copy. Press and hold the link to copy it.'));
     if (k === 'pin') {
       const inp = $('ob-tg-pin'), val = inp ? inp.value.replace(/\D/g, '') : '';
       if (val.length !== 6) { setState($('ob-tg-status'), 'error', 'Enter the 6-digit code that @safeheralert_bot sent you in Telegram.'); if (inp) inp.focus(); return; }
@@ -439,6 +436,9 @@
       }, e => { if (b.isConnected) { b.disabled = false; b.textContent = 'Connect'; } if (tgStepOn()) setState($('ob-tg-status'), 'error', tgErr(e)); });
       return;
     }
+    if (!mine || !mine.u) return;
+    const u = mine.u, share = () => navigator.share({ text: tgInvite(u.webUrl) }).catch(err => { if (!err || err.name !== 'AbortError') setState(note, 'error', 'Could not open sharing. Use Copy link instead.'); });
+    const copy = lab => tgCopy(u.webUrl).then(() => { b.textContent = 'Link copied'; setTimeout(() => { if (b.isConnected) b.textContent = lab; }, 2000); }, () => setState(note, 'error', 'Could not copy. Press and hold the link to copy it.'));
     if (k === 'check') { b.disabled = true; b.textContent = 'Checking…'; SafeHerTG.check().then(() => { if (b.isConnected) { b.disabled = false; b.textContent = 'Check now'; } }); }
     else if (k === 'app') { window.open(u.webUrl, '_blank', 'noopener'); }
     else if (k === 'primary') { if (mine.mode === 'wa') window.open('https://wa.me/' + tgNum(tgContact()) + '?text=' + encodeURIComponent(tgInvite(u.webUrl)), '_blank'); else if (mine.mode === 'share') share(); else copy('Copy link'); }
@@ -461,7 +461,7 @@
     renderContacts(); tgsDraw();
     const back = document.querySelector('.tg-btn[data-cid="' + m.c.id + '"]'); if (back) back.focus();   /* the redraw removed the button that opened the sheet, so the focus trap cannot return to it */
   }
-  const ctView = v => $('ct-tg-link').classList.toggle('hidden', v !== 'invite');   /* none | invite */
+  const ctView = v => { $('ct-tg-link').classList.toggle('hidden', v !== 'invite'); const pb = $('ct-tg-pin-box'); if (pb) pb.classList.toggle('hidden', v === 'done'); };   /* none | invite | done */
   function ctReady(m) {
     m.mode = tgNum(m.c).length >= 7 ? 'wa' : navigator.share ? 'share' : 'copy';
     $('ct-tg-primary').textContent = m.mode === 'wa' ? 'Send invite on WhatsApp' : m.mode === 'share' ? 'Share invite' : 'Copy link';
@@ -502,8 +502,8 @@
     const c = who || getContacts().find(x => x.id === id); if (!c) return;
     ctClose();
     const el = document.createElement('div'); el.className = 'ob'; el.setAttribute('role', 'dialog'); el.setAttribute('aria-modal', 'true'); el.setAttribute('aria-label', c.me ? 'Link your Telegram' : 'Add their Telegram');
-    el.innerHTML = `<div class="ob-card"><h2 class="ob-title">${c.me ? 'Link your Telegram' : 'Add their Telegram'}</h2><p class="ob-sub">${c.me ? 'Telegram only lets SafeHer message you once you tap Start. Open the bot and tap Start.' : 'Telegram only lets SafeHer message ' + esc(c.name) + ' once they tap Start, so send them this link.'}</p>
-      <div class="ob-body"><div class="tg-box"><div id="ct-tg-status"></div>${tgTokenUI('ct-tg')}<div id="ct-tg-done" class="hidden"><button type="button" class="btn-secondary" id="ct-tg-test" data-tg="test">Send a test message</button><div id="ct-tg-test-msg"></div></div><div id="ct-tg-link" class="hidden"><button type="button" class="btn-primary" id="ct-tg-primary" data-tg="primary"></button><div class="tg-actions"><button type="button" class="btn-secondary" data-tg="app">Open Telegram</button><button type="button" class="btn-secondary" data-tg="check">Check now</button></div><p class="muted-text small" style="margin:8px 0 4px">Or send <b>/start</b> to @safeheralert_bot and enter the 6-digit code:</p><div class="sms-key-row"><input type="text" id="ct-tg-pin" class="input-field input-mono" inputmode="numeric" maxlength="6" placeholder="6-digit code" autocomplete="one-time-code" aria-label="6-digit Telegram code"><button type="button" class="btn-save-key" data-tg="pin">Connect</button></div><details class="tg-more" id="ct-tg-more"><summary>Other ways to send</summary><div class="tg-actions"><button type="button" class="btn-secondary" data-tg="copy">Copy link</button><button type="button" class="btn-secondary hidden" id="ct-tg-share" data-tg="share">Share</button></div><p class="muted-text small">Tip: On Telegram Web, you can also copy this link and paste it straight into @safeheralert_bot chat.</p><div id="ct-tg-note"></div></details></div></div></div>
+    el.innerHTML = `<div class="ob-card"><h2 class="ob-title">${c.me ? 'Link your Telegram' : 'Add their Telegram'}</h2><p class="ob-sub">${c.me ? 'Enter the 6-digit code from @safeheralert_bot, or open the invite link below.' : 'Connect ' + esc(c.name) + ' with a 6-digit code from @safeheralert_bot or send them this invite link.'}</p>
+      <div class="ob-body"><div class="tg-box"><div id="ct-tg-status"></div><div id="ct-tg-pin-box" class="tg-pin-box"><div class="tg-pin-head"><span>Have a 6-digit code from @safeheralert_bot?</span><a href="https://t.me/safeheralert_bot" target="_blank" rel="noopener">Open bot ↗</a></div><div class="tg-pin-row"><input type="text" id="ct-tg-pin" class="input-field input-mono" inputmode="numeric" maxlength="8" placeholder="6-digit code" autocomplete="one-time-code" aria-label="6-digit Telegram code"><button type="button" class="tg-pin-btn" data-tg="pin">Connect</button></div></div>${tgTokenUI('ct-tg')}<div id="ct-tg-done" class="hidden"><button type="button" class="btn-secondary" id="ct-tg-test" data-tg="test">Send a test message</button><div id="ct-tg-test-msg"></div></div><div id="ct-tg-link" class="hidden"><button type="button" class="btn-primary" id="ct-tg-primary" data-tg="primary"></button><div class="tg-actions"><button type="button" class="btn-secondary" data-tg="app">Open Telegram</button><button type="button" class="btn-secondary" data-tg="check">Check now</button></div><details class="tg-more" id="ct-tg-more"><summary>Other ways to send</summary><div class="tg-actions"><button type="button" class="btn-secondary" data-tg="copy">Copy link</button><button type="button" class="btn-secondary hidden" id="ct-tg-share" data-tg="share">Share</button></div><p class="muted-text small">Tip: On Telegram Web, you can also copy this link and paste it straight into @safeheralert_bot chat.</p><div id="ct-tg-note"></div></details></div></div></div>
       <div class="ob-actions"><button type="button" class="btn-secondary" data-ct="close">Close</button></div></div>`;
     el.addEventListener('click', ctClick); document.body.appendChild(el);
     ctBegin(cts = { el, c, u: null, mode: '', err: null, auto: !!auto }, !!fresh && !SafeHerTG.getPending(c.id));   /* Replace with a replacement already out reuses it: a new code would kill the link that was just sent */
@@ -515,11 +515,7 @@
     if (k0 === 'tsave') return tgTokenGo('ct-tg', ($('ct-tg-token-in') || {}).value, b, ctTokenDone);
     if (k0 === 'tpaste') return tgPaste('ct-tg', b, ctTokenDone);
     if (k0 === 'test') return ctTest(m, b);
-    if (!m.u) return;
-    const k = b.dataset.tg, u = m.u, note = $('ct-tg-note');
-    const share = () => navigator.share({ text: tgInvite(u.webUrl) }).catch(err => { if (!err || err.name !== 'AbortError') setState(note, 'error', 'Could not open sharing. Use Copy link instead.'); });
-    const copy = lab => tgCopy(u.webUrl).then(() => { b.textContent = 'Link copied'; setTimeout(() => { if (b.isConnected) b.textContent = lab; }, 2000); }, () => setState(note, 'error', 'Could not copy. Press and hold the link to copy it.'));
-    if (k === 'pin') {
+    if (k0 === 'pin') {
       const inp = $('ct-tg-pin'), val = inp ? inp.value.replace(/\D/g, '') : '';
       if (val.length !== 6) { setState($('ct-tg-status'), 'error', 'Enter the 6-digit code that @safeheralert_bot sent you in Telegram.'); if (inp) inp.focus(); return; }
       b.disabled = true; b.textContent = 'Linking…'; setState($('ct-tg-status'), 'loading', 'Verifying code…');
@@ -530,6 +526,10 @@
       }, e => { if (b.isConnected) { b.disabled = false; b.textContent = 'Connect'; } if (cts === m) setState($('ct-tg-status'), 'error', tgErr(e)); });
       return;
     }
+    if (!m.u) return;
+    const k = b.dataset.tg, u = m.u, note = $('ct-tg-note');
+    const share = () => navigator.share({ text: tgInvite(u.webUrl) }).catch(err => { if (!err || err.name !== 'AbortError') setState(note, 'error', 'Could not open sharing. Use Copy link instead.'); });
+    const copy = lab => tgCopy(u.webUrl).then(() => { b.textContent = 'Link copied'; setTimeout(() => { if (b.isConnected) b.textContent = lab; }, 2000); }, () => setState(note, 'error', 'Could not copy. Press and hold the link to copy it.'));
     if (k === 'check') { b.disabled = true; b.textContent = 'Checking…'; SafeHerTG.check().then(() => { if (b.isConnected) { b.disabled = false; b.textContent = 'Check now'; } }); }
     else if (k === 'app') { window.open(u.webUrl, '_blank', 'noopener'); }
     else if (k === 'primary') { if (m.mode === 'wa') window.open('https://wa.me/' + tgNum(m.c) + '?text=' + encodeURIComponent(tgInvite(u.webUrl)), '_blank'); else if (m.mode === 'share') share(); else copy('Copy link'); }
@@ -539,7 +539,7 @@
   window.addEventListener('safeher:tg-linked', e => {
     const d = e.detail || {}; renderContacts();
     const m = cts; if (!m || d.contactId !== m.c.id) return;
-    m.u = null; SafeHerTG.setFast(false); setState($('ct-tg-status'), 'ok', 'Linked: ' + (d.name || 'Trusted contact')); ctView('none');
+    m.u = null; SafeHerTG.setFast(false); setState($('ct-tg-status'), 'ok', 'Linked: ' + (d.name || 'Trusted contact')); ctView('done');
     $('ct-tg-done').classList.remove('hidden'); const cb = m.el.querySelector('[data-ct="close"]'); if (cb) cb.textContent = 'Done';
   });
   window.addEventListener('safeher:tg-status', e => {
@@ -633,6 +633,18 @@
       delete b.dataset.sure; b.textContent = 'Remove token'; SafeHerTG.clearToken(); tgsChange = false; tgsRefresh();
     }
     else if (k === 'link') tgsLink();
+    else if (k === 'pin') {
+      const inp = $('tgs-pin'), r = $('tgs-result'), val = inp ? inp.value.replace(/\D/g, '') : '';
+      if (val.length !== 6) { setState(r, 'error', 'Enter the 6-digit code from @safeheralert_bot.'); if (inp) inp.focus(); return; }
+      const v = $('tgs-who').value, hide = $('tgs-who-row').classList.contains('hidden');
+      const c = v === 'me' || hide ? { id: null, name: 'Me' } : (getContacts().find(x => String(x.id) === v) || { id: null, name: 'Trusted contact' });
+      b.disabled = true; b.textContent = 'Linking…'; setState(r, 'loading', 'Verifying code…');
+      SafeHerTG.claimPin(val, c.id, c.name).then(res => {
+        b.disabled = false; b.textContent = 'Connect';
+        if (res.linked) { if (inp) inp.value = ''; setState(r, 'ok', 'Linked: ' + res.name + ' on Telegram!'); tgsDraw(); }
+        else setState(r, 'error', 'Code not found or expired. Send /connect to @safeheralert_bot for a fresh code.');
+      }, e => { b.disabled = false; b.textContent = 'Connect'; setState(r, 'error', tgErr(e)); });
+    }
     else if (k === 'send') tgsSend(b);
     else if (k === 'test') tgsTest(b);
   }
@@ -700,7 +712,18 @@
   applyTheme();
   try { localStorage.removeItem('safeher_lang'); } catch (e) {}   /* saved value of the removed language switch */
   if (!LS.get('safeher_onboarded', '')) { if (getContacts().length) LS.set('safeher_onboarded', '1'); else openOnboarding(); }
-  if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
+  document.addEventListener('keydown', e => {
+    if (e.key !== 'Enter') return;
+    const t = e.target; if (!t) return;
+    const sel = t.id === 'ob-tg-pin' ? '#ob-tg-pin-box [data-tg="pin"]' : t.id === 'ct-tg-pin' ? '#ct-tg-pin-box [data-tg="pin"]' : t.id === 'tgs-pin' ? '#tgs-pin-box [data-tgs="pin"]' : '';
+    const b = sel && document.querySelector(sel); if (b && !b.disabled) { e.preventDefault(); b.click(); }
+  });
+  if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
+    const hadController = !!navigator.serviceWorker.controller;
+    let swRefreshed = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadController && !swRefreshed) { swRefreshed = true; location.reload(); } });
+    window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').then(r => { if (r && r.update) r.update().catch(() => {}); }).catch(() => {}));
+  }
 
   updateStatus();
 })();

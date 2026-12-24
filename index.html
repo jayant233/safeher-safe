@@ -39,7 +39,7 @@
   </style>
   <link rel="stylesheet" href="style.css" />
   <link rel="stylesheet" href="polish.css" />
-  <link rel="stylesheet" href="luxe.css" />
+  <link rel="stylesheet" href="luxe.css?v=50" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500..800&family=Figtree:wght@400..800&family=IBM+Plex+Mono:wght@400;500&family=Noto+Sans+Devanagari:wght@400..700&display=swap" rel="stylesheet" />
@@ -267,6 +267,13 @@
               <select id="tgs-who" class="input-field select-field"></select>
             </div>
             <button type="button" class="btn-primary" data-tgs="link">Link on Telegram</button>
+            <div class="tg-pin-box" id="tgs-pin-box">
+              <div class="tg-pin-head"><span>Have a 6-digit code from @safeheralert_bot?</span><a href="https://t.me/safeheralert_bot" target="_blank" rel="noopener">Open bot ↗</a></div>
+              <div class="tg-pin-row">
+                <input type="text" id="tgs-pin" class="input-field input-mono" inputmode="numeric" maxlength="8" placeholder="6-digit code" autocomplete="one-time-code" aria-label="6-digit Telegram code" />
+                <button type="button" class="tg-pin-btn" data-tgs="pin">Connect</button>
+              </div>
+            </div>
             <button type="button" class="btn-secondary" id="tgs-send" data-tgs="send">Send my location on Telegram</button>
             <div id="tgs-result"></div>
           </div>
@@ -788,8 +795,8 @@
   <div id="undo-bar" class="undo-bar hidden" role="status"><span id="undo-text">Contact removed</span><button onclick="undoDelete()">Undo</button></div>
 
   <script src="script.js"></script>
-  <script src="telegram.js"></script>
-  <script src="ui.js"></script>
+  <script src="telegram.js?v=50"></script>
+  <script src="ui.js?v=50"></script>
   <script src="sos-engine.js"></script>
   <script src="sos-alerts.js"></script>
   <script src="luxe.js" defer></script>
