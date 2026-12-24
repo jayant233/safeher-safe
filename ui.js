@@ -537,6 +537,8 @@
     $('tgs-token-box').classList.toggle('hidden', !(tgsMode === 'token' || (tgsMode === 'ready' && tgsChange)));
     $('tgs-main').classList.toggle('hidden', tgsMode !== 'ready');
     $('tgs-remove').classList.toggle('hidden', tgsMode !== 'ready');
+    const ch = $('tgs-main') && $('tgs-main').querySelector('[data-tgs="change"]');
+    if (ch) ch.classList.toggle('hidden', !SafeHerTG.hasToken());
   }
   function tgsDraw() {
     if (!window.SafeHerTG || !$('tg-share')) return;
@@ -592,8 +594,8 @@
   function tgsTest(b) {
     const o = $('tgs-diag'); b.disabled = true; o.textContent = 'Testing…';
     SafeHerTG.diagnose().then(d => {
-      const mode = d.mode === 'direct' ? 'your token in this app' : d.mode === 'proxy' ? 'Vercel route' : 'not set up';
-      const fix = d.error ? tgErr({ code: d.error }) : d.webhook ? 'A webhook is set on this bot; SafeHer removes it when you link.' : 'Everything looks fine.';
+      const mode = d.mode === 'direct' ? 'your token in this app' : d.mode === 'proxy' ? 'SafeHer server bot' : 'not set up';
+      const fix = d.error ? tgErr({ code: d.error }) : d.webhook ? (d.mode === 'proxy' ? 'Webhook active — commands and instant linking are ready.' : 'A webhook is set on this bot; SafeHer removes it when you link.') : 'Everything looks fine.';
       o.textContent = 'Mode: ' + mode + '. Bot: ' + (d.bot ? '@' + d.bot : 'unknown') + '. ' + fix;
     }).then(() => { b.disabled = false; });
   }

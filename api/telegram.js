@@ -1,22 +1,28 @@
-/* SafeHer Telegram proxy (Vercel serverless function, CommonJS, no dependencies, Node 18+ global fetch).
-   Env var (Vercel > Project > Settings > Environment Variables, set on BOTH projects, then redeploy):
-     TELEGRAM_BOT_TOKEN     token from @BotFather. Lives ONLY here, never in client code or git. This is the only setting;
-                            the bot's username comes from Telegram getMe (TELEGRAM_BOT_USERNAME is ignored).
+/* SafeHer Telegram proxy (Vercel serverless function, CommonJS, Node 24+).
+   Env vars (Vercel > Project > Settings > Environment Variables):
+     TELEGRAM_BOT_TOKEN       token from @BotFather. Lives ONLY here, never in client code or git.
+     BLOB_READ_WRITE_TOKEN    private Vercel Blob store for webhook-backed invite linking.
    POST + JSON: { "action": "info" | "link-status" | "send" | "live-start" | "live-update" | "live-stop", ... }
    Replies are { ok: true, ... } or { ok: false, error: "<code>" }. Message text and the token are never logged.
-   Error codes: method, origin, content-type, body, action, not-configured, bad-token (Telegram 401/404), conflict (409 that
-   outlives deleteWebhook: another program polls this bot), blocked, chat-not-found, rate-limited, telegram-error, upstream, plus
-   code / chatId / text / params / livePeriod for bad input.
-   GET /api/telegram is a health check: { ok, configured, botUsername, webhookActive, hint }. No secrets, no Origin needed.
-   link-status reads the latest 100 updates (getUpdates offset -100), so new /start messages are never hidden by old ones. */
+   GET /api/telegram is a health check: { ok, configured, botUsername, webhookActive, mode, hint }. */
 'use strict';
 
-const ALLOWED_HOSTS = ['safeher-five.vercel.app', 'safeher-2602.vercel.app'];
-const HOST_RE = /^safeher[a-z0-9-]*\.vercel\.app$/;   /* preview and project hosts of this app */
+const { get: blobGet } = require('@vercel/blob');
+let metric = null;
+try { ({ metric } = require('@vercel/functions')); } catch (e) { metric = null; }
+
+const APP_URL = 'https://safeher-safe.vercel.app/';
+const ALLOWED_HOSTS = ['safeher-safe.vercel.app', 'safeher-safety-app.vercel.app'];
+const HOST_RE = /^safeher-(?:safe|safety-app|safety)-[a-z0-9-]+-bjayant231-9410s-projects\.vercel\.app$/;
 const TOKEN_RE = /^\d{3,}:[A-Za-z0-9_-]{20,}$/;
-let me = null;                                          /* module-scope cache of getMe: { token, username } */
+const MAPS_RE = /https:\/\/www\.google\.com\/maps\S+/;
+let me = null; /* module-scope cache of getMe: { token, username } */
 const ACTIONS = ['info', 'link-status', 'send', 'live-start', 'live-update', 'live-stop'];
 const CONFIRM_TEXT = '\u2705 You\u2019re now a SafeHer trusted contact. If the person who invited you ever sends an SOS, you will hear about it here.';
+
+function recordMetric(name, value, attrs) {
+  try { if (typeof metric === 'function') metric(name, value, attrs); } catch (e) {}
+}
 
 function originOk(origin) {
   try {
@@ -28,6 +34,7 @@ function originOk(origin) {
 const isChatId = v => (typeof v === 'number' && Number.isSafeInteger(v)) || (typeof v === 'string' && /^-?\d{1,15}$/.test(v));
 const inRange = (v, a, b) => typeof v === 'number' && isFinite(v) && v >= a && v <= b;
 const isMsgId = v => Number.isSafeInteger(v) && v > 0;
+const hasBlob = () => !!(process.env.BLOB_READ_WRITE_TOKEN || process.env.BLOB_STORE_ID);
 
 async function callTelegram(token, method, params) {
   const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 8000);
@@ -42,7 +49,7 @@ async function callTelegram(token, method, params) {
 }
 
 function mapError(e) {
-  if (e && (e.status === 401 || e.status === 404)) return 'bad-token';   /* 404 Not Found = malformed token */
+  if (e && (e.status === 401 || e.status === 404)) return 'bad-token';
   if (e && e.status === 409) return 'conflict';
   if (e && e.status === 403) return 'blocked';
   if (e && e.status === 400 && /chat not found/i.test(e.desc)) return 'chat-not-found';
@@ -61,20 +68,53 @@ async function botUsername(tg, token, fresh) {
   return r.username;
 }
 
-/* Latest 100 updates (repeatable). A webhook blocks getUpdates (409): remove it once and retry once; a 409 that stays means
-   another program polls this bot. */
+async function readLinkFromBlob(code) {
+  try {
+    const res = await blobGet('links/' + code + '.json', { access: 'private', useCache: false });
+    if (!res || res.statusCode !== 200 || !res.stream) return null;
+    const raw = await new Response(res.stream).text();
+    const data = JSON.parse(raw);
+    if (data && isChatId(data.chatId)) {
+      return { chatId: Number(data.chatId), name: String(data.name || '').slice(0, 40) };
+    }
+    return null;
+  } catch (e) {
+    const msg = String((e && e.message) || '');
+    if (/not found|404|BlobNotFound/i.test(msg) || (e && e.status === 404)) return null;
+    console.error('telegram blob read:', msg.slice(0, 120));
+    return null;
+  }
+}
+
+/* Fallback polling only when no Blob store is attached (e.g., local non-webhook test). */
 async function latestUpdates(tg) {
   const p = { offset: -100, limit: 100, timeout: 0, allowed_updates: ['message'] };
-  try { return await tg('getUpdates', p); }
-  catch (e) {
-    if (e && e.status === 409 && /webhook/i.test(e.desc)) { await tg('deleteWebhook', {}); return tg('getUpdates', p); }
-    throw e;
+  return tg('getUpdates', p);
+}
+
+function buildMessageMarkup(text) {
+  const m = String(text || '').match(MAPS_RE);
+  if (m) {
+    return {
+      inline_keyboard: [
+        [{ text: '\uD83D\uDCCD Open in Google Maps', url: m[0] }],
+        [{ text: '\u2705 I saw this \u2014 Acknowledge', callback_data: 'ack' }],
+        [{ text: '\uD83D\uDEE1\uFE0F Open SafeHer', url: APP_URL }, { text: '\uD83D\uDCDE Helplines', callback_data: 'helplines' }]
+      ]
+    };
   }
+  return {
+    inline_keyboard: [
+      [{ text: '\uD83D\uDEE1\uFE0F Open SafeHer', url: APP_URL }, { text: '\uD83D\uDCDE Helplines', callback_data: 'helplines' }]
+    ]
+  };
 }
 
 async function health(res, out) {
   const token = cleanToken(process.env.TELEGRAM_BOT_TOKEN);
-  const r = (ok, configured, botUsernameV, webhookActive, hint) => out(200, { ok, configured, botUsername: botUsernameV, webhookActive, hint });
+  const r = (ok, configured, botUsernameV, webhookActive, hint) => out(200, {
+    ok, configured, botUsername: botUsernameV, webhookActive, mode: webhookActive ? 'webhook' : 'polling', hint
+  });
   if (!token) return r(false, false, null, null, 'Add TELEGRAM_BOT_TOKEN in Vercel (Settings, Environment Variables) on this project, then redeploy.');
   if (!TOKEN_RE.test(token)) return r(false, true, null, null, 'TELEGRAM_BOT_TOKEN does not look like a BotFather token: copy it again from @BotFather, update it in Vercel, then redeploy.');
   const tg = (m, p) => callTelegram(token, m, p);
@@ -82,7 +122,7 @@ async function health(res, out) {
     const [user, wh] = await Promise.all([botUsername(tg, token, true), tg('getWebhookInfo').catch(() => null)]);
     const hook = !!(wh && wh.url);
     return r(true, true, user, wh ? hook : null, hook
-      ? 'Ready, but a webhook is set on this bot; SafeHer removes it automatically on the first link check.'
+      ? 'Ready: @' + user + ' webhook active \u2014 commands and instant linking are ready.'
       : 'Ready: open SafeHer and run the Telegram step.');
   } catch (e) {
     console.error('telegram health:', e && e.status ? 'status ' + e.status + ' ' + (e.desc || '') : 'network');
@@ -113,31 +153,49 @@ module.exports = async function handler(req, res) {
   if (!token) return bad('not-configured', 503);
   if (!TOKEN_RE.test(token)) return bad('bad-token', 502);
   const tg = (m, p) => callTelegram(token, m, p);
+  const startedAt = Date.now();
 
   try {
     switch (b.action) {
-      case 'info':
-        return out(200, { ok: true, username: await botUsername(tg, token) });
+      case 'info': {
+        const username = await botUsername(tg, token);
+        recordMetric('safeher.telegram.action', 1, { action: 'info', outcome: 'ok' });
+        return out(200, { ok: true, username });
+      }
 
       case 'link-status': {
         if (typeof b.code !== 'string' || !/^[A-Za-z0-9_-]{8,64}$/.test(b.code)) return bad('code');
+        if (hasBlob()) {
+          const found = await readLinkFromBlob(b.code);
+          recordMetric('safeher.telegram.action', 1, { action: 'link-status', outcome: found ? 'linked' : 'waiting' });
+          return found ? out(200, { ok: true, linked: true, chatId: found.chatId, name: found.name }) : out(200, { ok: true, linked: false });
+        }
         const updates = await latestUpdates(tg);
         const want = '/start ' + b.code;
         for (let i = updates.length - 1; i >= 0; i--) {
           const m = updates[i] && updates[i].message;
           if (m && m.chat && m.chat.type === 'private' && typeof m.text === 'string' && m.text.trim() === want && isChatId(m.chat.id)) {
             const name = String(m.chat.first_name || (m.from && m.from.first_name) || '').slice(0, 40);
-            try { await tg('sendMessage', { chat_id: m.chat.id, text: CONFIRM_TEXT }); } catch (e) { /* confirmation is best effort */ }
+            try { await tg('sendMessage', { chat_id: m.chat.id, text: CONFIRM_TEXT }); } catch (e) {}
+            recordMetric('safeher.telegram.action', 1, { action: 'link-status', outcome: 'linked' });
             return out(200, { ok: true, linked: true, chatId: m.chat.id, name });
           }
         }
+        recordMetric('safeher.telegram.action', 1, { action: 'link-status', outcome: 'waiting' });
         return out(200, { ok: true, linked: false });
       }
 
       case 'send': {
         if (!isChatId(b.chatId)) return bad('chatId');
         if (typeof b.text !== 'string' || !b.text.length || b.text.length > 4096) return bad('text');
-        const r = await tg('sendMessage', { chat_id: Number(b.chatId), text: b.text });
+        const r = await tg('sendMessage', {
+          chat_id: Number(b.chatId),
+          text: b.text,
+          disable_web_page_preview: false,
+          reply_markup: buildMessageMarkup(b.text)
+        });
+        recordMetric('safeher.telegram.action', 1, { action: 'send', outcome: 'ok' });
+        recordMetric('safeher.telegram.latency_ms', Date.now() - startedAt, { action: 'send' });
         return out(200, { ok: true, messageId: r.message_id });
       }
 
@@ -145,9 +203,17 @@ module.exports = async function handler(req, res) {
         if (!isChatId(b.chatId) || !inRange(b.lat, -90, 90) || !inRange(b.lng, -180, 180)) return bad('params');
         let period = b.livePeriod === undefined ? 3600 : b.livePeriod;
         if (!Number.isSafeInteger(period) || period < 60 || period > 86400) return bad('livePeriod');
-        const p = { chat_id: Number(b.chatId), latitude: b.lat, longitude: b.lng, live_period: period };
+        const mapsUrl = 'https://www.google.com/maps?q=' + b.lat.toFixed(6) + ',' + b.lng.toFixed(6);
+        const p = {
+          chat_id: Number(b.chatId),
+          latitude: b.lat,
+          longitude: b.lng,
+          live_period: period,
+          reply_markup: { inline_keyboard: [[{ text: '\uD83D\uDCCD Open in Google Maps', url: mapsUrl }]] }
+        };
         if (inRange(b.accuracy, 0, 1500)) p.horizontal_accuracy = b.accuracy;
         const r = await tg('sendLocation', p);
+        recordMetric('safeher.telegram.action', 1, { action: 'live-start', outcome: 'ok' });
         return out(200, { ok: true, messageId: r.message_id });
       }
 
@@ -156,18 +222,21 @@ module.exports = async function handler(req, res) {
         const p = { chat_id: Number(b.chatId), message_id: b.messageId, latitude: b.lat, longitude: b.lng };
         if (inRange(b.accuracy, 0, 1500)) p.horizontal_accuracy = b.accuracy;
         await tg('editMessageLiveLocation', p);
+        recordMetric('safeher.telegram.action', 1, { action: 'live-update', outcome: 'ok' });
         return out(200, { ok: true });
       }
 
       case 'live-stop': {
         if (!isChatId(b.chatId) || !isMsgId(b.messageId)) return bad('params');
         await tg('stopMessageLiveLocation', { chat_id: Number(b.chatId), message_id: b.messageId });
+        recordMetric('safeher.telegram.action', 1, { action: 'live-stop', outcome: 'ok' });
         return out(200, { ok: true });
       }
     }
   } catch (e) {
-    console.error('telegram proxy:', b.action, e && e.status ? 'status ' + e.status + (e.desc ? ' ' + e.desc : '') : 'network');   /* never the token or message text */
+    console.error('telegram proxy:', b.action, e && e.status ? 'status ' + e.status + (e.desc ? ' ' + e.desc : '') : 'network');
     const code = mapError(e);
+    recordMetric('safeher.telegram.action', 1, { action: b.action, outcome: code });
     return bad(code, code === 'blocked' || code === 'chat-not-found' ? 422 : code === 'conflict' ? 409 : 502);
   }
   return bad('action');
