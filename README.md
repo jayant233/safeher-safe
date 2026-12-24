@@ -13,7 +13,7 @@ SafeHer is an installable progressive web app focused on quick access to safety 
 
 The latest deployed version is available at:
 
-**Deployment URL:** <https://safeher-five.vercel.app>
+**Deployment URL:** <https://safeher-safe.vercel.app>
 
 ## Run locally
 
@@ -32,4 +32,4 @@ Then open <http://localhost:8000>.
 ## Deployment
 
 The app is deployed on Vercel from the `master` branch of
-[`jayant233/safeher-women-safety-app`](https://github.com/jayant233/safeher-women-safety-app).
+[`jayant233/safeher-safe`](https://github.com/jayant233/safeher-safe).
