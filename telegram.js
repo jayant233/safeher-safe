@@ -28,6 +28,7 @@
     if (s === 409) return fail('conflict');
     if (s === 403) return fail('blocked');
     if (s === 400 && /chat not found/i.test(e.desc)) return fail('chat-not-found');
+    if (s === 400 && /message (?:can't be edited|to edit not found|is not modified)/i.test(e.desc)) return fail('live-expired');
     if (s === 429) return fail('rate-limited');
     return s ? fail('telegram-error') : fail('unreachable', { direct: true });   /* no HTTP status = fetch threw (network, DNS, CORS) */
   }
@@ -67,6 +68,8 @@
             return { ok: true, linked: false };
           });
         }
+        case 'claim-pin':
+          throw fail('direct-pin-unsupported');
         case 'send':
           if (!isChatId(d.chatId)) throw fail('chatId');
           if (typeof d.text !== 'string' || !d.text.length || d.text.length > 4096) throw fail('text');
@@ -79,10 +82,18 @@
         }
         case 'live-update':
           if (!isChatId(d.chatId) || !isMsgId(d.messageId) || !inRange(d.lat, -90, 90) || !inRange(d.lng, -180, 180)) throw fail('params');
-          return tg('editMessageLiveLocation', acc({ chat_id: Number(d.chatId), message_id: d.messageId, latitude: d.lat, longitude: d.lng })).then(() => ({ ok: true }));
+          return tg('editMessageLiveLocation', acc({ chat_id: Number(d.chatId), message_id: d.messageId, latitude: d.lat, longitude: d.lng }))
+            .then(() => ({ ok: true }), e => {
+              if (e && e.status === 400 && /message is not modified/i.test(e.desc)) return { ok: true, unchanged: true };
+              throw e;
+            });
         case 'live-stop':
           if (!isChatId(d.chatId) || !isMsgId(d.messageId)) throw fail('params');
-          return tg('stopMessageLiveLocation', { chat_id: Number(d.chatId), message_id: d.messageId }).then(() => ({ ok: true }));
+          return tg('stopMessageLiveLocation', { chat_id: Number(d.chatId), message_id: d.messageId })
+            .then(() => ({ ok: true }), e => {
+              if (e && e.status === 400 && /message (?:is not modified|can't be edited|to edit not found)/i.test(e.desc)) return { ok: true, alreadyStopped: true };
+              throw e;
+            });
       }
       throw fail('action');
     });
@@ -162,10 +173,11 @@
   }
   function getRecipients() { const seen = {}; return rawRecipients().filter(r => !seen[r.chatId] && (seen[r.chatId] = 1)); }
   function setRecipients(list) { try { localStorage.setItem(KEY, JSON.stringify(list)); } catch (e) {} return getRecipients(); }
-  const linkFor = id => rawRecipients().find(r => r.contactId === id) || null;   /* this contact's link, or null */
+  const sameId = (a, b) => (a == null && b == null) || (a != null && b != null && String(a) === String(b));
+  const linkFor = id => rawRecipients().find(r => sameId(r.contactId, id)) || null;   /* this contact's link, or null */
   function upsertRecipient(rec) {   /* append, or update the record with the same contactId; never touches the others */
     const list = rawRecipients();
-    let i = list.findIndex(r => r.contactId === rec.contactId);
+    let i = list.findIndex(r => sameId(r.contactId, rec.contactId));
     if (i < 0 && rec.contactId != null) i = list.findIndex(r => r.contactId == null && r.chatId === rec.chatId);   /* adopt an old unattached link to the same chat */
     if (i < 0) list.push(rec); else list[i] = rec;
     return setRecipients(list);
@@ -219,34 +231,34 @@
     return ok;
   }
   /* getPending(contactId) = that contact's invite or null (null = the no-contact slot); getPending() = the newest one or null. */
-  function getPending(contactId) { const a = readPending(); return contactId === undefined ? a[a.length - 1] || null : a.find(p => p.contactId === contactId) || null; }
+  function getPending(contactId) { const a = readPending(); return contactId === undefined ? a[a.length - 1] || null : a.find(p => sameId(p.contactId, contactId)) || null; }
   const urls = (user, code) => ({ webUrl: linkUrl(user, code), appUrl: 'tg://resolve?domain=' + user + '&start=' + code });
   /* Creates (or, with keep:true, reuses a still-fresh invite for the same contact) and returns Promise<{ webUrl, appUrl }>. Other contacts' invites are untouched. */
   function startLink(o) {
     o = o || {};
     const cid = o.contactId == null ? null : o.contactId;
     return info().then(i => {
-      const all = readPending(), old = all.find(p => p.contactId === cid);
+      const all = readPending(), old = all.find(p => sameId(p.contactId, cid));
       if (o.keep && old) return urls(i.username, old.code);
       const code = newCode();
-      writePending(all.filter(p => p.contactId !== cid).concat({ code, contactId: cid, name: String(o.name || ''), createdAt: Date.now() }));
+      writePending(all.filter(p => !sameId(p.contactId, cid)).concat({ code, contactId: cid, name: String(o.name || ''), createdAt: Date.now() }));
       return urls(i.username, code);
     });
   }
   /* cancel(contactId) drops that contact's invite; cancel() drops all and stops the loop. */
-  function cancel(contactId) { if (contactId === undefined) { clearTimeout(wt); wt = null; writePending([]); } else writePending(readPending().filter(p => p.contactId !== contactId)); }
+  function cancel(contactId) { if (contactId === undefined) { clearTimeout(wt); wt = null; writePending([]); } else writePending(readPending().filter(p => !sameId(p.contactId, contactId))); }
   /* Contact deleted: detach() removes its link and invite and returns a snapshot; restore(snap) puts them back (Undo). */
   function detach(contactId) {
     const recs = rawRecipients(), pend = readPending();
-    const snap = { rec: recs.filter(r => r.contactId === contactId), pend: pend.filter(p => p.contactId === contactId) };
-    if (snap.rec.length) setRecipients(recs.filter(r => r.contactId !== contactId));
-    if (snap.pend.length) writePending(pend.filter(p => p.contactId !== contactId));
+    const snap = { rec: recs.filter(r => sameId(r.contactId, contactId)), pend: pend.filter(p => sameId(p.contactId, contactId)) };
+    if (snap.rec.length) setRecipients(recs.filter(r => !sameId(r.contactId, contactId)));
+    if (snap.pend.length) writePending(pend.filter(p => !sameId(p.contactId, contactId)));
     return snap;
   }
   function restore(snap) {
     if (!snap) return;
     (snap.rec || []).forEach(upsertRecipient);
-    if (snap.pend && snap.pend.length) { writePending(readPending().filter(p => !snap.pend.some(q => q.contactId === p.contactId)).concat(snap.pend)); watch(); }
+    if (snap.pend && snap.pend.length) { writePending(readPending().filter(p => !snap.pend.some(q => sameId(q.contactId, p.contactId))).concat(snap.pend)); watch(); }
   }
 
   /* Background watch: ONE loop checks every pending invite, one request at a time; every 3 s while the setup Telegram step is on screen (fast), else every ~15 s; only while the
@@ -282,8 +294,8 @@
   }
   const watch = () => schedule(0);                                    /* checks at once, then keeps going */
   function setFast(on) { fastOn = !!on; if (on) { bad = 0; schedule(0); } }
-  document.addEventListener('visibilitychange', () => { if (document.hidden) { clearTimeout(wt); wt = null; } else watch(); });
-  window.addEventListener('online', watch);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) { clearTimeout(wt); wt = null; } else { bad = 0; watch(); } });
+  window.addEventListener('online', () => { bad = 0; watch(); });
   if (document.readyState === 'complete') watch(); else window.addEventListener('load', watch);
 
   /* Send one text to every saved recipient (one per chat), or only to the chats in `only` (a retry). Never rejects:

@@ -14,8 +14,9 @@
   let S = null;                                           /* the running real-SOS alerts session, or null */
   const warn = (w, e) => { try { console.warn('SafeHerAlerts ' + w + ':', e); } catch (x) {} };
   const net = ['offline', 'unreachable', 'timeout', 'upstream', 'rate-limited'];
-  const REASON = { offline: 'You are offline. The Telegram alert was not sent.', 'not-configured': 'Telegram is not set up for this version of SafeHer yet.', blocked: 'The contact has blocked the SafeHer bot, so the alert was not sent.', 'chat-not-found': 'The contact must open the SafeHer bot and tap Start again.', 'rate-limited': 'Telegram is busy. The alert was not sent.' };
-  const reason = c => REASON[c] || 'Telegram could not be reached. The alert was not sent.';
+  const perm = ['not-configured', 'blocked', 'chat-not-found'];
+  const REASON = { offline: 'You are offline. Will retry automatically when signal returns.', 'not-configured': 'Telegram is not set up for this version of SafeHer yet.', blocked: 'The contact has blocked the SafeHer bot, so the alert was not sent.', 'chat-not-found': 'The contact must open the SafeHer bot and tap Start again.', 'rate-limited': 'Telegram is busy. Retrying automatically.' };
+  const reason = c => REASON[c] || 'Telegram could not be reached. Will retry when connection recovers.';
   const row = (key, state, text) => { try { SOS.row(key, state, text); } catch (e) {} };
 
   /* a fix that the legacy triggerSOS found is reused when it is fresh (no second race) */
@@ -73,11 +74,15 @@
     });
   }
   function applyFix(s, fix) {
+    const first = !s.fix;
     s.fix = fix;
     const lat = fix.lat.toFixed(6), lng = fix.lng.toFixed(6), link = buildMapsLink(lat, lng);
     mine = true;
     try { currentLocation = { lat, lng }; window._currentMapsLink = link; if (typeof setupWhatsAppShare === 'function') setupWhatsAppShare(link); displayLocationOnScreen(lat, lng, link); } catch (e) { warn('apply fix', e); }
     mine = false;
+    if (first && typeof window.onSOSLocationFix === 'function') {
+      try { window.onSOSLocationFix(lat, lng, link); } catch (e) { warn('sos fix hook', e); }
+    }
     renderMap(s); renderAge(s);
     s.fixWaiters.splice(0).forEach(f => f(fix));
     onFixTelegram(s, fix, link);
@@ -95,37 +100,73 @@
 
   /* ---------- Telegram ---------- */
   const textNoFix = () => '🚨 EMERGENCY! I need help immediately.\n📍 My location is not available yet. I will send it as soon as I have it.\nPlease call me NOW.';
+  function updateAlertRow(s) {
+    if (!s || s.over) return;
+    if (s.totalAlerts && s.sentChats.size === s.totalAlerts) row('sos-act-tg', 'done', 'Telegram alert sent');
+    else if (s.sentChats.size) row('sos-act-tg', 'done', 'Telegram alert reached ' + s.sentChats.size + ' of ' + s.totalAlerts);
+    else row('sos-act-tg', 'blocked', reason(s.lastAlertErr));
+  }
+  async function dispatchAlerts(s, chatIds, retries) {
+    if (!s || s.over || !chatIds || !chatIds.length) return;
+    let todo = chatIds.slice();
+    for (let i = 0; i <= retries && !s.over && todo.length; i++) {
+      const fix = s.fix;
+      const text = fix ? buildSOSMessage(buildMapsLink(fix.lat.toFixed(6), fix.lng.toFixed(6))) : textNoFix();
+      const hadFixThisSend = !!fix;
+      const r = await SafeHerTG.send(text, todo); if (s.over) return;
+      (r.results || []).forEach(x => {
+        if (x.ok) {
+          s.sentChats.add(x.chatId);
+          if (hadFixThisSend) s.sentWithFix.add(x.chatId);
+        } else {
+          s.lastAlertErr = x.error;
+        }
+      });
+      const bad = (r.results || []).filter(x => !x.ok);
+      todo = bad.filter(x => net.indexOf(x.error) !== -1).map(x => x.chatId);
+      if (!r.total || !todo.length) break;
+      if (i < retries) await new Promise(ok => { const t = setTimeout(ok, C.sendRetryMs); s.timers.add(t); });
+    }
+    if (s.over) return;
+    s.unsentChatIds = todo;
+    updateAlertRow(s);
+  }
   async function sendAlert(s) {
     const rec = SafeHerTG.getRecipients();
-    s.rec = rec.map(r => ({ chatId: r.chatId, name: r.name, msgId: null, startedAt: 0 }));
+    s.rec = rec.map(r => ({ chatId: r.chatId, name: r.name, msgId: null, startedAt: 0, dead: false }));
+    s.totalAlerts = rec.length;
+    s.sentChats = new Set();
+    s.sentWithFix = new Set();
+    s.unsentChatIds = [];
+    s.lastAlertErr = null;
     if (!rec.length) { row('sos-act-tg', 'blocked', 'No Telegram contact is linked. Add one in setup.'); row('sos-act-live', 'blocked', 'Live location needs a linked Telegram contact.'); return; }
     row('sos-act-tg', 'starting', 'Sending the Telegram alert…'); row('sos-act-live', 'starting', 'Starting live location…');
     const fix = await waitFix(s, C.gpsWaitMs); if (s.over) return;
     if (!fix && !s.fix) row('sos-act-live', 'starting', 'Waiting for your location…');
-    const text = fix ? buildSOSMessage(buildMapsLink(fix.lat.toFixed(6), fix.lng.toFixed(6))) : textNoFix();
-    s.alertHadFix = !!fix;
-    /* One alert per chat. A chat that failed on the network (offline, timeout, upstream, rate limit) is retried on its own, up to sendRetries times,
-       while chats that already have the alert are left alone; a blocked / unknown chat is final and never holds up the others. */
-    let todo = null, sent = 0, total = 0, last = null;   /* todo = chats still to try (null = every chat) */
-    for (let i = 0; i <= C.sendRetries && !s.over; i++) {
-      const r = await SafeHerTG.send(text, todo); if (s.over) return;
-      if (todo === null) total = r.total;
-      sent += r.sent;
-      const bad = (r.results || []).filter(x => !x.ok); bad.forEach(x => { last = x.error; });
-      todo = bad.filter(x => net.indexOf(x.error) !== -1).map(x => x.chatId);
-      if (!r.total || !todo.length) break;
-      if (i < C.sendRetries) await new Promise(ok => { const t = setTimeout(ok, C.sendRetryMs); s.timers.add(t); });
-    }
+    s.alertSending = true;
+    await dispatchAlerts(s, rec.map(r => r.chatId), C.sendRetries);
+    s.alertSending = false;
     if (s.over) return;
-    if (total && sent === total) row('sos-act-tg', 'done', 'Telegram alert sent');
-    else if (sent) row('sos-act-tg', 'done', 'Telegram alert reached ' + sent + ' of ' + total);
-    else row('sos-act-tg', 'blocked', reason(last));
     s.alertDone = true;
-    if (!s.alertHadFix && s.fix && sent) followUp(s, s.fix);   /* the fix arrived while the alert was being sent */
+    if (s.fix) followUp(s, s.fix);   /* send link to any chat that only received the no-GPS alert */
   }
   function followUp(s, fix) {
-    if (s.followed) return; s.followed = true;
-    SafeHerTG.send('📍 My location: ' + buildMapsLink(fix.lat.toFixed(6), fix.lng.toFixed(6))).catch(() => {});
+    if (!s || s.over || !s.sentChats || !s.sentChats.size) return;
+    const needLink = [...s.sentChats].filter(id => !s.sentWithFix.has(id));
+    if (!needLink.length) return;
+    needLink.forEach(id => s.sentWithFix.add(id));
+    SafeHerTG.send('📍 My location: ' + buildMapsLink(fix.lat.toFixed(6), fix.lng.toFixed(6)), needLink).then(r => {
+      if (!r || !r.results) return;
+      r.results.forEach(x => { if (!x.ok) s.sentWithFix.delete(x.chatId); });
+    }).catch(() => { needLink.forEach(id => s.sentWithFix.delete(id)); });
+  }
+  async function retryUnsentOnOnline(s) {
+    if (!s || s.over || s.alertSending || !s.unsentChatIds || !s.unsentChatIds.length) return;
+    s.alertSending = true;
+    row('sos-act-tg', 'starting', 'Back online — retrying Telegram alert…');
+    await dispatchAlerts(s, s.unsentChatIds.slice(), 1);
+    s.alertSending = false;
+    if (!s.over && s.fix) followUp(s, s.fix);
   }
   async function liveStart(s, r, fix) {
     const j = await SafeHerTG.api('live-start', { chatId: r.chatId, lat: fix.lat, lng: fix.lng, livePeriod: C.livePeriodSec, accuracy: fix.acc == null ? undefined : Math.min(1500, Math.max(0, Math.round(fix.acc))) });
@@ -134,6 +175,7 @@
   }
   function liveStop(chatId, msgId) { if (msgId != null) SafeHerTG.api('live-stop', { chatId, messageId: msgId }).catch(() => {}); }
   async function liveStep(s, r, fix, link) {
+    if (r.dead) return false;
     const acc = fix.acc == null ? undefined : Math.min(1500, Math.max(0, Math.round(fix.acc)));
     try {
       if (r.msgId == null) { await liveStart(s, r, fix); return true; }
@@ -142,14 +184,26 @@
       return true;
     } catch (e) {
       if (s.over) return false;
-      r.msgId = null;                                       /* next tick starts a fresh live message */
-      SafeHerTG.api('send', { chatId: r.chatId, text: '📍 Updated location: ' + link }).catch(() => {});   /* fallback: a fresh location message */
-      r.lastError = e && e.code; return false;
+      const code = e && e.code;
+      r.lastError = code;
+      if (perm.indexOf(code) !== -1) {
+        r.dead = true; r.msgId = null;
+        return false;
+      }
+      if (code === 'live-expired') {
+        r.msgId = null;
+        try { await liveStart(s, r, fix); return true; } catch (e2) { r.lastError = e2 && e2.code; }
+      }
+      /* Keep existing live msgId across transient network drops so a tunnel/elevator blip never tears down the live map pin. */
+      if (r.msgId == null && net.indexOf(code) === -1) {
+        SafeHerTG.api('send', { chatId: r.chatId, text: '📍 Updated location: ' + link }).catch(() => {});
+      }
+      return false;
     }
   }
   async function onFixTelegram(s, fix, link) {
     if (!s.rec || !s.rec.length || s.liveBusy) return;
-    if (s.alertDone && !s.alertHadFix) followUp(s, fix);
+    if (s.alertDone) followUp(s, fix);
     s.liveBusy = true;
     try {
       const results = await Promise.all(s.rec.map(r => liveStep(s, r, fix, link)));
@@ -158,7 +212,10 @@
       if (s.paused) return;
       if (ok === results.length) row('sos-act-live', 'running', 'Live location on Telegram');
       else if (ok) row('sos-act-live', 'running', 'Live location reached ' + ok + ' of ' + results.length);
-      else row('sos-act-live', 'blocked', ['not-configured', 'blocked', 'chat-not-found'].indexOf(s.rec[0].lastError) !== -1 ? REASON[s.rec[0].lastError] : 'Live location could not start on Telegram.');
+      else {
+        const firstErr = (s.rec.find(r => r.lastError) || {}).lastError;
+        row('sos-act-live', 'blocked', perm.indexOf(firstErr) !== -1 ? REASON[firstErr] : 'Live location paused — will retry on next fix.');
+      }
     } catch (e) { warn('live', e); } finally { s.liveBusy = false; }
   }
 
@@ -182,9 +239,16 @@
     if (S) return;
     const s = S = { over: false, paused: false, fix: null, rec: null, timers: new Set(), fixWaiters: [], tickTimer: null, ageTimer: null };
     legacyFix = null;
-    try { s.map = buildMap(); renderMap(s); } catch (e) { warn('map', e); }
+    try { s.map = buildMap(); if (s.map) s.map.box.classList.remove('hidden'); renderMap(s); } catch (e) { warn('map', e); }
     try { if (s.map) { s.map.frame.addEventListener('error', () => { s.frameFailed = true; renderMap(s); }); } } catch (e) {}
-    s.onNet = () => { if (!s.over) renderMap(s); };
+    s.onNet = () => {
+      if (s.over) return;
+      renderMap(s);
+      if (navigator.onLine !== false) {
+        retryUnsentOnOnline(s);
+        if (s.fix && !s.paused) onFixTelegram(s, s.fix, buildMapsLink(s.fix.lat.toFixed(6), s.fix.lng.toFixed(6)));
+      }
+    };
     window.addEventListener('online', s.onNet); window.addEventListener('offline', s.onNet);
     document.addEventListener('visibilitychange', onVis);
     s.ageTimer = setInterval(() => renderAge(s), C.ageTickMs);
@@ -196,7 +260,7 @@
     clearTimeout(s.tickTimer); clearInterval(s.ageTimer); s.timers.forEach(clearTimeout); s.timers.clear(); s.fixWaiters.splice(0).forEach(f => f(null));
     document.removeEventListener('visibilitychange', onVis); window.removeEventListener('online', s.onNet); window.removeEventListener('offline', s.onNet);
     (s.rec || []).forEach(r => { liveStop(r.chatId, r.msgId); r.msgId = null; });   /* live-stop once per live message */
-    if (s.map) { s.map.frame.removeAttribute('src'); s.map.frame.classList.add('hidden'); s.map.age.textContent = ''; }
+    if (s.map) { s.map.frame.removeAttribute('src'); s.map.frame.classList.add('hidden'); s.map.age.textContent = ''; s.map.box.classList.add('hidden'); }
   }
 
   const _start = SOS.start, _stop = SOS.stop;
@@ -209,5 +273,9 @@
     try { finish(); } catch (e) { warn('stop', e); }
     return _stop.apply(this, arguments);
   };
-  window.SafeHerAlerts = { isActive: () => !!S, state: () => S ? { fix: S.fix, paused: S.paused, live: (S.rec || []).map(r => ({ chatId: r.chatId, msgId: r.msgId })) } : null };
+  window.SafeHerAlerts = {
+    isActive: () => !!S,
+    waitForFix: ms => S ? waitFix(S, ms || C.gpsWaitMs) : Promise.resolve(null),
+    state: () => S ? { fix: S.fix, paused: S.paused, unsent: (S.unsentChatIds || []).length, live: (S.rec || []).map(r => ({ chatId: r.chatId, msgId: r.msgId, dead: !!r.dead })) } : null
+  };
 })();

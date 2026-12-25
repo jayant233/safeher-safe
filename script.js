@@ -11,6 +11,8 @@
 // ── Global State ──────────────────────────────────────────────
 let currentLocation     = null;
 let safetyTimerInterval = null;
+let safetyTimerEndAt    = 0;
+let safetyTimerWakeLock = null;
 let audioCtx            = null;
 
 // Tracker
@@ -18,16 +20,22 @@ let liveWatchId         = null;
 let locationHistory     = [];
 let lastTrackerUpdate   = null;
 let trackerDisplayTimer = null;
+let trackerPollTimer    = null;
+let trackerWakeLock     = null;
+let stationaryAnchor    = null;
 let stationaryAlerted   = false;
+let activeSOSIncidentId = null;
 
 // Quick evidence (photo + 10-sec audio)
 let autoEvidenceEnabled = false;
+let quickAudioUrl       = null;
+let manualCaptureBusy   = false;
 
 // Long-form audio recorder
 let longRec = {
   recorder: null, stream: null, audioCtx: null, analyser: null,
-  meterRAF: null, startedAt: 0, durationSec: 60,
-  endTimer: null, tickTimer: null, chunks: [],
+  meterRAF: null, startedAt: 0, durationSec: 60, starting: false,
+  wakeLock: null, endTimer: null, tickTimer: null, chunks: [],
 };
 let savedRecordings = [];
 
@@ -39,7 +47,12 @@ let translator = {
   // --- shared state ---
   finalText: '', interimText: '',
   lastTranslated: '',
+  lastTranslatedLang: '',
   translateTimer: null,
+  translateGen: 0,
+  translateAbort: null,
+  chunkCache: new Map(),
+  offlineTranslateGen: 0,
 
   // --- online (Web Speech API) ---
   recognition: null,
@@ -94,9 +107,11 @@ let sosAlarmPlaying = false;
 const SOS_ALARM_DURATION_MS = 5000;
 let sosAlarmInterval = null;
 let sosAlarmOscillators = [];
+window._sosAlarmStopTimer = null;
 function playSOSAlarm() {
   if (sosAlarmPlaying) return;
   sosAlarmPlaying = true;
+  if (window._sosAlarmStopTimer) { clearTimeout(window._sosAlarmStopTimer); window._sosAlarmStopTimer = null; }
   try {
     const ctx = getAudioContext();
     const endAt = ctx.currentTime + SOS_ALARM_DURATION_MS / 1000;
@@ -119,13 +134,15 @@ function playSOSAlarm() {
       siren.frequency.setTargetAtTime(high ? 1400 : 600, ctx.currentTime, 0.04);
     }, 180);
 
-    setTimeout(() => {
+    window._sosAlarmStopTimer = setTimeout(() => {
+      window._sosAlarmStopTimer = null;
       clearInterval(sosAlarmInterval);
       sosAlarmInterval = null;
       sosAlarmOscillators = [];
       sosAlarmPlaying = false;
     }, SOS_ALARM_DURATION_MS);
   } catch(e) {
+    if (window._sosAlarmStopTimer) { clearTimeout(window._sosAlarmStopTimer); window._sosAlarmStopTimer = null; }
     clearInterval(sosAlarmInterval);
     sosAlarmInterval = null;
     sosAlarmOscillators = [];
@@ -217,10 +234,17 @@ function buildSOSMessage(mapsLink) {
 }
 
 function formatForWhatsApp(phone) {
-  let num = phone.replace(/\D/g, '');
+  let num = String(phone || '').replace(/\D/g, '');
   if (num.length === 10) num = '91' + num;
   return num;
 }
+
+function formatTelHref(phone) {
+  const digits = String(phone || '').replace(/\D/g, '');
+  if (!digits) return '';
+  return digits.length > 10 ? '+' + digits : digits;
+}
+window.formatTelHref = formatTelHref;
 
 
 /* ═══════════════════════════════════════════════════════════════
@@ -232,7 +256,7 @@ function startWhatsAppQueue() {
   const contacts = getContacts();
   const mapsLink = window._currentMapsLink || (currentLocation
     ? buildMapsLink(currentLocation.lat, currentLocation.lng) : null);
-  if (contacts.length === 0) { showStatus('No contacts saved. Go to People tab first.', '', 5000); return; }
+  if (contacts.length === 0) { showStatus('No contacts saved. Go to Contacts tab first.', '', 5000); return; }
   if (!mapsLink)             { showStatus('Tap "Get Location" first, then share.', '', 5000); return; }
 
   waQueue = contacts; waQueueIndex = 0;
@@ -246,9 +270,10 @@ function startWhatsAppQueue() {
 
 function showCurrentQueueContact() {
   const contact = waQueue[waQueueIndex];
+  if (!contact) return;
   const total = waQueue.length, current = waQueueIndex + 1, remaining = total - current;
   document.getElementById('wa-queue-contact-name').textContent = contact.name + (contact.isPrimary ? ' ' : '');
-  document.getElementById('wa-queue-contact-num').textContent  = '+' + contact.phone;
+  document.getElementById('wa-queue-contact-num').textContent  = contact.phone.length === 10 ? contact.phone.slice(0, 5) + ' ' + contact.phone.slice(5) : '+' + contact.phone;
   document.getElementById('wa-queue-progress').textContent =
     `Contact ${current} of ${total}${remaining > 0 ? ` · ${remaining} more after this` : ' · Last one!'}`;
   const btn = document.getElementById('wa-open-btn');
@@ -258,8 +283,9 @@ function showCurrentQueueContact() {
 
 function openNextWhatsApp() {
   const contact = waQueue[waQueueIndex];
+  if (!contact) return;
   const waNum = formatForWhatsApp(contact.phone);
-  window.open(`https://wa.me/${waNum}?text=${encodeURIComponent(waQueueMessage)}`, '_blank');
+  window.open(`https://wa.me/${waNum}?text=${encodeURIComponent(waQueueMessage)}`, '_blank', 'noopener');
   playAlertChime();
   waQueueIndex++;
   if (waQueueIndex < waQueue.length) {
@@ -295,122 +321,169 @@ function setupWhatsAppShare(mapsLink) {
   if (contacts.length === 0) {
     const encoded = encodeURIComponent(msgText);
     contactsArea.innerHTML = `
-      <a href="https://wa.me/?text=${encoded}" target="_blank" class="btn-whatsapp"
+      <a href="https://wa.me/?text=${encoded}" target="_blank" rel="noopener" class="btn-whatsapp"
          onclick="playAlertChime()">Share via WhatsApp</a>
       <p class="muted-text small">No contacts saved — WhatsApp will open and you pick a person.</p>`;
     return;
   }
 
-  contactsArea.innerHTML = `
-    <p class="muted-text small wa-lead">Or send to one person:</p>
-    ${contacts.map(c => {
-      const waNum = formatForWhatsApp(c.phone);
-      const waURL = `https://wa.me/${waNum}?text=${encodeURIComponent(msgText)}`;
-      return `
-        <button class="btn-whatsapp-contact"
-          onclick="window.open('${waURL}','_blank'); playAlertChime(); showStatus(${escapeHtml(JSON.stringify('WhatsApp opened for ' + c.name + '!'))},'info',3000)">
-          <div class="contact-wa-avatar">${c.name.charAt(0).toUpperCase()}</div>
-          <div class="contact-wa-info">
-            <div class="contact-wa-name">${escapeHtml(c.name)}</div>
-            <div class="contact-wa-num">+${c.phone}</div>
-          </div>
-        </button>`;
-    }).join('')}`;
+  contactsArea.replaceChildren();
+  const lead = document.createElement('p');
+  lead.className = 'muted-text small wa-lead';
+  lead.textContent = 'Or send to one person:';
+  contactsArea.appendChild(lead);
+
+  contacts.forEach(c => {
+    const waNum = formatForWhatsApp(c.phone);
+    const waURL = `https://wa.me/${waNum}?text=${encodeURIComponent(msgText)}`;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'btn-whatsapp-contact';
+    btn.innerHTML = `
+      <div class="contact-wa-avatar">${escapeHtml(c.name.charAt(0).toUpperCase())}</div>
+      <div class="contact-wa-info">
+        <div class="contact-wa-name">${escapeHtml(c.name)}</div>
+        <div class="contact-wa-num">${c.phone.length === 10 ? escapeHtml(c.phone.slice(0, 5) + ' ' + c.phone.slice(5)) : '+' + escapeHtml(c.phone)}</div>
+      </div>`;
+    btn.addEventListener('click', () => {
+      window.open(waURL, '_blank', 'noopener');
+      playAlertChime();
+      showStatus('WhatsApp opened for ' + c.name + '!', 'info', 3000);
+    });
+    contactsArea.appendChild(btn);
+  });
 }
+
+function refreshShareCardIfOpen() {
+  const sc = document.getElementById('share-card');
+  const link = window._currentMapsLink || (currentLocation ? buildMapsLink(currentLocation.lat, currentLocation.lng) : null);
+  if (sc && !sc.classList.contains('hidden') && link) setupWhatsAppShare(link);
+}
+window.refreshShareCardIfOpen = refreshShareCardIfOpen;
 
 
 /* ═══════════════════════════════════════════════════════════════
-   [SMS] Fast2SMS Bulk
+   [SMS] Fast2SMS Bulk (via first-party /api/sms Vercel function)
 ═══════════════════════════════════════════════════════════════ */
+const F2S_MASK = '••••••••••••••••••••';
+
+function readStoredF2SKey() {
+  try {
+    const k = localStorage.getItem('safeher_f2s_key') || '';
+    return k && !/^•+$/.test(k) ? k : '';
+  } catch (e) { return ''; }
+}
+
 function saveF2SKey() {
-  const key = document.getElementById('f2s-key-input')?.value.trim() || '';
-  if (!key || key.length < 10) { showStatus('Please paste a valid Fast2SMS API key.', ''); return; }
-  localStorage.setItem('safeher_f2s_key', key);
   const inp = document.getElementById('f2s-key-input');
-  if (inp) inp.value = '••••••••••••••••••••';
+  const key = (inp?.value || '').trim();
+  if (key === F2S_MASK && readStoredF2SKey()) {
+    updateF2SKeyStatus();
+    showStatus('Fast2SMS key is already saved.', 'info', 3000);
+    return;
+  }
+  if (!key || key.length < 10 || /^•+$/.test(key)) {
+    showStatus('Please paste a valid Fast2SMS API key.', '');
+    return;
+  }
+  try { localStorage.setItem('safeher_f2s_key', key); } catch (e) { showStatus('Could not save API key on this browser.', ''); return; }
+  if (inp) inp.value = F2S_MASK;
   updateF2SKeyStatus();
   playSuccessSound();
   showStatus('Fast2SMS key saved!', 'success', 4000);
 }
 
 function loadF2SKey() {
-  const saved = localStorage.getItem('safeher_f2s_key');
+  const saved = readStoredF2SKey();
   const inp = document.getElementById('f2s-key-input');
-  if (saved && inp) inp.value = '••••••••••••••••••••';
+  if (saved && inp) inp.value = F2S_MASK;
   updateF2SKeyStatus();
 }
 
 function updateF2SKeyStatus() {
   const el = document.getElementById('f2s-status');
   if (!el) return;
-  const key = localStorage.getItem('safeher_f2s_key');
+  const key = readStoredF2SKey();
   if (key) { el.textContent = 'API key saved — SMS ready to fire on SOS.'; el.dataset.state = 'ok'; }
   else     { el.textContent = 'No key saved. Add your Fast2SMS API key above.'; el.dataset.state = 'warn'; }
 }
 
 async function sendSMSToAll() {
-  const apiKey = localStorage.getItem('safeher_f2s_key');
+  const apiKey = readStoredF2SKey();
   const contacts = getContacts();
   const resultEl = document.getElementById('sms-result');
   const sendBtn = document.getElementById('sms-send-btn');
 
   if (!apiKey) {
     if (resultEl) { resultEl.className='sms-result error'; resultEl.textContent='No API key. Save your Fast2SMS key first.'; resultEl.classList.remove('hidden'); }
-    showStatus('Fast2SMS key not saved.', '', 5000); return;
+    showStatus('Fast2SMS key not saved.', '', 5000); return false;
   }
   if (contacts.length === 0) {
     if (resultEl) { resultEl.className='sms-result error'; resultEl.textContent='No contacts saved.'; resultEl.classList.remove('hidden'); }
-    return;
+    return false;
+  }
+  if (navigator.onLine === false) {
+    if (resultEl) { resultEl.className='sms-result error'; resultEl.textContent='You are offline. SMS cannot be sent right now.'; resultEl.classList.remove('hidden'); }
+    showStatus('You are offline. SMS was not sent.', '', 5000); return false;
   }
 
   const mapsLink = window._currentMapsLink || (currentLocation
     ? buildMapsLink(currentLocation.lat, currentLocation.lng) : 'Location unavailable');
   const message = `EMERGENCY! I need help. Location: ${mapsLink} Please call me NOW. -SafeHer`;
 
-  const numbers = contacts
-    .map(c => c.phone.replace(/\D/g, '').slice(-10))
-    .filter(n => n.length === 10).join(',');
+  const numbers = [...new Set(
+    contacts.map(c => String(c.phone || '').replace(/\D/g, '').slice(-10)).filter(n => n.length === 10)
+  )];
 
-  if (!numbers) {
+  if (!numbers.length) {
     if (resultEl) { resultEl.className='sms-result error'; resultEl.textContent='No valid 10-digit phone numbers.'; resultEl.classList.remove('hidden'); }
-    return;
+    return false;
   }
 
   if (sendBtn) { sendBtn.disabled = true; sendBtn.textContent = 'Sending SMS...'; }
-  if (resultEl) { resultEl.className='sms-result sending'; resultEl.textContent=`Sending SMS to ${contacts.length} contact(s)...`; resultEl.classList.remove('hidden'); }
+  if (resultEl) { resultEl.className='sms-result sending'; resultEl.textContent=`Sending SMS to ${numbers.length} contact(s)...`; resultEl.classList.remove('hidden'); }
   playAlertChime();
 
-  try {
-    const params = new URLSearchParams({ authorization: apiKey, route: 'q', message, language: 'english', flash: '0', numbers });
-    const f2sURL   = `https://www.fast2sms.com/dev/bulkV2?${params.toString()}`;
-    const proxyURL = `https://corsproxy.io/?${encodeURIComponent(f2sURL)}`;
-    const response = await fetch(proxyURL, { method: 'GET', headers: { 'cache-control': 'no-cache' } });
-    const data = await response.json();
+  const ctl = typeof AbortController === 'function' ? new AbortController() : null;
+  const timeoutId = setTimeout(() => ctl && ctl.abort(), 12000);
 
-    if (data.return === true) {
-      if (resultEl) { resultEl.className='sms-result success'; resultEl.textContent=`SMS sent to ${contacts.length} contact(s): ${contacts.map(c=>c.name).join(', ')}`; }
+  try {
+    if (!/^https?:$/.test(location.protocol)) throw new Error('Open SafeHer from its hosted Vercel URL to send automatic SMS.');
+    const response = await fetch('api/sms', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ apiKey, numbers, message }),
+      signal: ctl ? ctl.signal : undefined,
+    });
+    const data = await response.json().catch(() => null);
+
+    if (data && data.ok) {
+      if (resultEl) { resultEl.className='sms-result success'; resultEl.textContent=`SMS sent to ${numbers.length} contact(s): ${contacts.map(c=>c.name).join(', ')}`; }
       if (sendBtn) sendBtn.textContent = 'SMS Sent!';
       playSuccessSound();
-      showStatus(`SMS sent to all ${contacts.length} contacts!`, 'success', 5000);
-    } else {
-      let reason = Array.isArray(data.message) ? data.message.join(', ') : (data.message || 'Unknown error');
-      if (reason.includes('complete one transaction')) reason = 'Recharge Fast2SMS wallet with ₹100+ before API works.';
-      if (reason.includes('authorization')) reason = 'API key wrong. Copy again from fast2sms.com → Dev API.';
-      if (reason.includes('number')) reason = 'One or more phone numbers are invalid.';
-      throw new Error(reason);
+      showStatus(`SMS sent to all ${numbers.length} contacts!`, 'success', 5000);
+      return true;
     }
+
+    if (!data && [404, 405, 501].indexOf(response.status) !== -1) {
+      throw new Error('SMS API is only available on the hosted Vercel deployment.');
+    }
+    throw new Error((data && data.message) || 'Fast2SMS could not deliver the SMS.');
   } catch (error) {
-    if (resultEl) { resultEl.className='sms-result error'; resultEl.textContent=`SMS failed: ${error.message}`; }
-    if (sendBtn) sendBtn.textContent = 'Send SMS to All Contacts';
+    const msg = error && error.name === 'AbortError' ? 'SMS request timed out. Try again.' : (error.message || 'SMS failed.');
+    if (resultEl) { resultEl.className='sms-result error'; resultEl.textContent=`SMS failed: ${msg}`; }
+    if (sendBtn) sendBtn.textContent = 'Send SMS to All Contacts Now';
     showStatus('SMS failed.', '', 6000);
     console.error('Fast2SMS error:', error);
+    return false;
   } finally {
+    clearTimeout(timeoutId);
     if (sendBtn) sendBtn.disabled = false;
   }
 }
 
 async function autoSendSOSSMS() {
-  if (!localStorage.getItem('safeher_f2s_key')) return;
+  if (!readStoredF2SKey()) return;
   await sendSMSToAll();
 }
 
@@ -418,9 +491,33 @@ function shareLocationToAll() { startWhatsAppQueue(); }
 
 
 /* ═══════════════════════════════════════════════════════════════
-   [SOS] Master SOS Trigger
+   [SOS] Master SOS Trigger + Resource Preemption + GPS Sync
 ═══════════════════════════════════════════════════════════════ */
+function preemptForSOS() {
+  try { cancelFakeCall(true); } catch (e) {}
+  try { if (longRec.recorder || longRec.starting) stopAudioRecording(); } catch (e) {}
+  try { if (translator.wantToListen) stopTranslatorListening(); } catch (e) {}
+  try { if (translator.offline.voskListening) stopOfflineVoice(); } catch (e) {}
+}
+window.preemptForSOS = preemptForSOS;
+
+function onSOSLocationFix(lat, lng, mapsLink) {
+  if (!activeSOSIncidentId) return;
+  const incidents = getIncidents();
+  const idx = incidents.findIndex(inc => inc.id === activeSOSIncidentId);
+  if (idx !== -1 && incidents[idx].lat === 'Unavailable') {
+    incidents[idx].lat = lat;
+    incidents[idx].lng = lng;
+    incidents[idx].mapsLink = mapsLink;
+    incidents[idx].notes = 'SOS triggered by user (location acquired)';
+    saveIncidents(incidents);
+    renderIncidents();
+  }
+}
+window.onSOSLocationFix = onSOSLocationFix;
+
 function triggerSOS() {
+  preemptForSOS();
   playSOSAlarm();
   showStatus('SOS ACTIVATED! Getting your location...', '', 20000);
 
@@ -431,31 +528,43 @@ function triggerSOS() {
   }
 
   if (autoEvidenceEnabled) captureEvidenceAuto();
-  autoSendSOSSMS();
 
-  if (!navigator.geolocation) {
-    logIncident(null, null, 'SOS triggered — location unavailable');
-    callPrimaryContact();
-    return;
-  }
-
-  navigator.geolocation.getCurrentPosition(
-    (position) => {
-      const lat = position.coords.latitude.toFixed(6);
-      const lng = position.coords.longitude.toFixed(6);
+  const finishSOS = (lat, lng, note) => {
+    if (lat && lng) {
       currentLocation = { lat, lng };
       const mapsLink = buildMapsLink(lat, lng);
       displayLocationOnScreen(lat, lng, mapsLink);
       setupWhatsAppShare(mapsLink);
-      logIncident(lat, lng, 'SOS triggered by user');
+      activeSOSIncidentId = logIncident(lat, lng, note || 'SOS triggered by user');
       showStatus('Location found! Calling emergency contact...', '', 8000);
-      callPrimaryContact();
-    },
-    () => {
-      logIncident(null, null, 'SOS triggered — location unavailable');
+    } else {
+      activeSOSIncidentId = logIncident(null, null, note || 'SOS triggered — location unavailable');
       showStatus('Location unavailable. Calling contact anyway...', '', 6000);
-      callPrimaryContact();
-    },
+    }
+    autoSendSOSSMS();
+    callPrimaryContact();
+  };
+
+  /* When SafeHerAlerts is active, share its single GPS pipeline instead of racing two getCurrentPosition calls */
+  if (window.SafeHerAlerts && typeof window.SafeHerAlerts.isActive === 'function' && window.SafeHerAlerts.isActive() && typeof window.SafeHerAlerts.waitForFix === 'function') {
+    window.SafeHerAlerts.waitForFix(8000).then(fix => {
+      if (fix && typeof fix.lat === 'number' && typeof fix.lng === 'number') {
+        finishSOS(fix.lat.toFixed(6), fix.lng.toFixed(6), 'SOS triggered by user');
+      } else {
+        finishSOS(null, null, 'SOS triggered — location unavailable');
+      }
+    });
+    return;
+  }
+
+  if (!navigator.geolocation) {
+    finishSOS(null, null, 'SOS triggered — location unavailable');
+    return;
+  }
+
+  navigator.geolocation.getCurrentPosition(
+    (position) => finishSOS(position.coords.latitude.toFixed(6), position.coords.longitude.toFixed(6), 'SOS triggered by user'),
+    () => finishSOS(null, null, 'SOS triggered — location unavailable'),
     { timeout: 10000, enableHighAccuracy: true, maximumAge: 0 }
   );
 }
@@ -464,8 +573,16 @@ function triggerSOS() {
 /* ═══════════════════════════════════════════════════════════════
    [CONTACTS]
 ═══════════════════════════════════════════════════════════════ */
-function getContacts()       { return JSON.parse(localStorage.getItem('safeher_contacts') || '[]'); }
-function saveContacts(list)  { localStorage.setItem('safeher_contacts', JSON.stringify(list)); }
+function getContacts() {
+  try {
+    const raw = JSON.parse(localStorage.getItem('safeher_contacts') || '[]');
+    if (!Array.isArray(raw)) return [];
+    return raw.filter(c => c && typeof c.name === 'string' && c.name.trim() && c.phone != null)
+      .map(c => ({ id: c.id, name: c.name.trim(), phone: String(c.phone).replace(/\D/g, ''), isPrimary: !!c.isPrimary }))
+      .filter(c => c.phone.length >= 7);
+  } catch (e) { return []; }
+}
+function saveContacts(list)  { try { localStorage.setItem('safeher_contacts', JSON.stringify(list)); } catch (e) { showStatus('Could not save contacts on this browser.', ''); } }
 function getPrimaryContact() { const c = getContacts(); return c.find(x => x.isPrimary) || c[0] || null; }
 
 function addContact() {
@@ -476,12 +593,21 @@ function addContact() {
   if (phone.length < 7) { showStatus('Phone number too short.', ''); return; }
 
   const contacts = getContacts();
-  contacts.push({ id: Date.now(), name, phone, isPrimary: contacts.length === 0 });
+  const norm = p => p.slice(-10);
+  if (contacts.some(c => c.phone === phone || (phone.length >= 10 && c.phone.length >= 10 && norm(c.phone) === norm(phone)))) {
+    const errEl = document.getElementById('contact-error');
+    if (errEl) errEl.textContent = 'This phone number is already in your contacts.';
+    showStatus('This phone number is already saved.', '', 4000);
+    return;
+  }
+  const id = Date.now() + (contacts.some(c => c.id === Date.now()) ? 1 : 0);
+  contacts.push({ id, name, phone, isPrimary: contacts.length === 0 });
   saveContacts(contacts);
   document.getElementById('contact-name').value  = '';
   document.getElementById('contact-phone').value = '';
   playSuccessSound();
   renderContacts();
+  refreshShareCardIfOpen();
   showStatus(`${name} added as emergency contact!`, 'success');
 }
 
@@ -492,16 +618,18 @@ function deleteContact(id) {
   if (deleted?.isPrimary && contacts.length > 0) contacts[0].isPrimary = true;
   saveContacts(contacts);
   renderContacts();
+  refreshShareCardIfOpen();
   showStatus('Contact removed.', 'info');
 }
 
 function setPrimaryContact(id) {
-  const contacts = getContacts().map(c => ({ ...c, isPrimary: c.id === id }));
+  const contacts = getContacts().map(c => ({ ...c, isPrimary: String(c.id) === String(id) }));
   saveContacts(contacts);
   renderContacts();
+  refreshShareCardIfOpen();
   const primary = contacts.find(c => c.isPrimary);
   playSuccessSound();
-  showStatus(`${primary.name} is now your primary contact.`, 'success');
+  if (primary) showStatus(`${primary.name} is now your primary contact.`, 'success');
 }
 
 function renderContacts() {
@@ -510,14 +638,14 @@ function renderContacts() {
   if (contacts.length === 0) { listEl.innerHTML = '<p class="muted-text">No contacts saved yet.</p>'; return; }
   listEl.innerHTML = contacts.map(c => `
     <div class="contact-item ${c.isPrimary ? 'primary-contact' : ''}">
-      <div class="contact-avatar">${c.name.charAt(0).toUpperCase()}</div>
+      <div class="contact-avatar">${escapeHtml(c.name.charAt(0).toUpperCase())}</div>
       <div class="contact-info">
-        <div class="contact-name">${c.name} ${c.isPrimary ? '<span class="primary-badge">PRIMARY</span>' : ''}</div>
-        <div class="contact-phone">+${c.phone}</div>
+        <div class="contact-name">${escapeHtml(c.name)} ${c.isPrimary ? '<span class="primary-badge">PRIMARY</span>' : ''}</div>
+        <div class="contact-phone">+${escapeHtml(c.phone)}</div>
       </div>
       <div class="contact-actions">
-        ${!c.isPrimary ? `<button class="contact-action-btn" onclick="setPrimaryContact(${c.id})" title="Set as primary"></button>` : ''}
-        <button class="contact-action-btn" onclick="deleteContact(${c.id})" title="Delete"></button>
+        ${!c.isPrimary ? `<button class="contact-action-btn" onclick="setPrimaryContact(${JSON.stringify(c.id).replace(/"/g, '&quot;')})" title="Set as primary"></button>` : ''}
+        <button class="contact-action-btn" onclick="deleteContact(${JSON.stringify(c.id).replace(/"/g, '&quot;')})" title="Delete"></button>
       </div>
     </div>`).join('');
 }
@@ -528,7 +656,7 @@ function renderContacts() {
 ═══════════════════════════════════════════════════════════════ */
 function callPrimaryContact() {
   const contact = getPrimaryContact();
-  if (!contact) { showStatus('No emergency contact saved! Go to People tab first.', '', 8000); return; }
+  if (!contact) { showStatus('No emergency contact saved! Go to Contacts tab first.', '', 8000); return; }
   showStatus(`Calling ${contact.name} (${contact.phone})... Stay safe!`, '', 10000);
   showCallOptions(contact);
 }
@@ -536,8 +664,8 @@ function callPrimaryContact() {
 function showCallOptions(contact) {
   const existing = document.getElementById('call-options-popup');
   if (existing) existing.remove();
-  let waNumber = contact.phone.replace(/\D/g, '');
-  if (waNumber.length === 10) waNumber = '91' + waNumber;
+  const waNumber = formatForWhatsApp(contact.phone);
+  const telHref = formatTelHref(contact.phone);
 
   const popup = document.createElement('div');
   popup.id = 'call-options-popup';
@@ -549,8 +677,8 @@ function showCallOptions(contact) {
   popup.innerHTML = `
     <div class="call-card">
       <h3 class="call-card-title">Calling ${escapeHtml(contact.name)}</h3>
-      <p class="call-card-num">+${escapeHtml(contact.phone)}</p>
-      <a class="call-opt call-opt-phone" href="tel:${escapeHtml(contact.phone)}" data-close>Normal phone call</a>
+      <p class="call-card-num">${contact.phone.length === 10 ? escapeHtml(contact.phone.slice(0, 5) + ' ' + contact.phone.slice(5)) : '+' + escapeHtml(contact.phone)}</p>
+      <a class="call-opt call-opt-phone" href="tel:${escapeHtml(telHref)}" data-close>Normal phone call</a>
       <a class="call-opt call-opt-wa" href="https://wa.me/${waNumber}" target="_blank" rel="noopener" data-close>WhatsApp call</a>
       <button type="button" class="call-opt call-opt-msg" data-msg>WhatsApp message + location</button>
       <button type="button" class="call-opt-dismiss" data-close>Dismiss</button>
@@ -572,46 +700,130 @@ function sendWhatsAppSOS(waNumber) {
     msg += '📍 (Location unavailable — please call me)\n';
   }
   msg += 'Please call me or come to my location NOW!';
-  window.open(`https://wa.me/${waNumber}?text=${encodeURIComponent(msg)}`, '_blank');
+  window.open(`https://wa.me/${waNumber}?text=${encodeURIComponent(msg)}`, '_blank', 'noopener');
   showStatus(`Opening WhatsApp for ${waNumber}...`, 'success', 4000);
 }
 
 
 /* ═══════════════════════════════════════════════════════════════
-   [TIMER] Safety Timer
+   [TIMER] Wall-clock Safety Timer (persists across reloads + Wake Lock)
 ═══════════════════════════════════════════════════════════════ */
+const TIMER_STORAGE_KEY = 'safeher_safety_timer';
 let timerSecondsLeft = 0;
+let lastTimerTickSec = -1;
+window._timerTotalSeconds = 120;
 
-function startSafetyTimer() {
-  getAudioContext();
-  timerSecondsLeft = parseInt(document.getElementById('timer-duration').value);
+function setTimerChipsDisabled(disabled) {
+  const card = document.getElementById('timer-duration')?.closest('.card');
+  if (!card) return;
+  card.querySelectorAll('.tm-chip').forEach(b => { b.disabled = !!disabled; });
+}
+
+async function acquireTimerWakeLock() {
+  try {
+    if (!safetyTimerInterval || !navigator.wakeLock || !navigator.wakeLock.request) return;
+    const sentinel = await navigator.wakeLock.request('screen');
+    if (!safetyTimerInterval) { sentinel.release().catch(() => {}); return; }
+    if (safetyTimerWakeLock && safetyTimerWakeLock !== sentinel) safetyTimerWakeLock.release().catch(() => {});
+    safetyTimerWakeLock = sentinel;
+  } catch (e) {}
+}
+
+function releaseTimerWakeLock() {
+  if (safetyTimerWakeLock) {
+    try { safetyTimerWakeLock.release().catch(() => {}); } catch (e) {}
+    safetyTimerWakeLock = null;
+  }
+}
+
+function persistSafetyTimer(endAt, totalSec) {
+  try {
+    if (endAt && totalSec) localStorage.setItem(TIMER_STORAGE_KEY, JSON.stringify({ endAt, totalSec }));
+    else localStorage.removeItem(TIMER_STORAGE_KEY);
+  } catch (e) {}
+}
+
+function syncSafetyTimerTick() {
+  if (!safetyTimerInterval || !safetyTimerEndAt) return;
+  const remaining = Math.max(0, Math.ceil((safetyTimerEndAt - Date.now()) / 1000));
+  if (remaining === lastTimerTickSec) return;
+  lastTimerTickSec = remaining;
+  timerSecondsLeft = remaining;
+  updateTimerDisplay();
+  if (remaining > 0) {
+    playTimerTick();
+    if (remaining <= 10) playCountdownUrgent();
+    return;
+  }
+  clearInterval(safetyTimerInterval);
+  safetyTimerInterval = null;
+  safetyTimerEndAt = 0;
+  lastTimerTickSec = -1;
+  persistSafetyTimer(0, 0);
+  releaseTimerWakeLock();
+  setTimerChipsDisabled(false);
+  document.getElementById('timer-start-btn').classList.remove('hidden');
+  document.getElementById('timer-cancel-btn').classList.add('hidden');
+  document.getElementById('timer-display').classList.add('hidden');
+  try {
+    if ('Notification' in window && Notification.permission === 'granted') {
+      new Notification('SafeHer Safety Timer Expired', { body: 'SOS has been triggered automatically.' });
+    }
+  } catch (e) {}
+  showStatus('Timer expired! SOS triggered automatically!', '', 10000);
+  triggerSOS();
+}
+
+function launchSafetyTimerLoop(endAt, totalSec, silent = false) {
+  if (safetyTimerInterval) clearInterval(safetyTimerInterval);
+  safetyTimerEndAt = endAt;
+  window._timerTotalSeconds = totalSec;
+  timerSecondsLeft = Math.max(1, Math.ceil((endAt - Date.now()) / 1000));
+  lastTimerTickSec = timerSecondsLeft;
+  persistSafetyTimer(endAt, totalSec);
+
   document.getElementById('timer-start-btn').classList.add('hidden');
   document.getElementById('timer-cancel-btn').classList.remove('hidden');
   document.getElementById('timer-display').classList.remove('hidden');
+  setTimerChipsDisabled(true);
   updateTimerDisplay();
-  playAlertChime();
-  showStatus(`Safety timer started for ${formatTime(timerSecondsLeft)}.`, 'info', 5000);
+  if (!silent) {
+    playAlertChime();
+    showStatus(`Safety timer started for ${formatTime(timerSecondsLeft)}.`, 'info', 5000);
+  }
+  safetyTimerInterval = setInterval(syncSafetyTimerTick, 250);
+  acquireTimerWakeLock();
+}
 
-  safetyTimerInterval = setInterval(() => {
-    timerSecondsLeft--;
-    updateTimerDisplay();
-    playTimerTick();
-    if (timerSecondsLeft <= 10 && timerSecondsLeft > 0) playCountdownUrgent();
-    if (timerSecondsLeft <= 0) {
-      clearInterval(safetyTimerInterval);
-      safetyTimerInterval = null;
-      document.getElementById('timer-start-btn').classList.remove('hidden');
-      document.getElementById('timer-cancel-btn').classList.add('hidden');
-      document.getElementById('timer-display').classList.add('hidden');
-      showStatus('Timer expired! SOS triggered automatically!', '', 10000);
-      triggerSOS();
+function startSafetyTimer() {
+  getAudioContext();
+  const totalSec = parseInt(document.getElementById('timer-duration').value, 10) || 120;
+  launchSafetyTimerLoop(Date.now() + totalSec * 1000, totalSec, false);
+}
+
+function restoreSafetyTimer() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(TIMER_STORAGE_KEY) || 'null');
+    if (!raw || typeof raw.endAt !== 'number' || typeof raw.totalSec !== 'number') return;
+    if (raw.endAt > Date.now()) {
+      const sel = document.getElementById('timer-duration');
+      if (sel && [...sel.options].some(o => Number(o.value) === raw.totalSec)) sel.value = String(raw.totalSec);
+      launchSafetyTimerLoop(raw.endAt, raw.totalSec, true);
+      showStatus(`Safety timer resumed (${formatTime(timerSecondsLeft)} remaining).`, 'info', 5000);
+    } else {
+      persistSafetyTimer(0, 0);
     }
-  }, 1000);
+  } catch (e) { persistSafetyTimer(0, 0); }
 }
 
 function cancelSafetyTimer() {
   clearInterval(safetyTimerInterval);
   safetyTimerInterval = null;
+  safetyTimerEndAt = 0;
+  lastTimerTickSec = -1;
+  persistSafetyTimer(0, 0);
+  releaseTimerWakeLock();
+  setTimerChipsDisabled(false);
   document.getElementById('timer-start-btn').classList.remove('hidden');
   document.getElementById('timer-cancel-btn').classList.add('hidden');
   document.getElementById('timer-display').classList.add('hidden');
@@ -619,21 +831,37 @@ function cancelSafetyTimer() {
   showStatus('Safety timer cancelled. You are safe!', 'success');
 }
 
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && safetyTimerInterval) {
+    syncSafetyTimerTick();
+    acquireTimerWakeLock();
+  }
+});
+window.addEventListener('focus', () => { if (safetyTimerInterval) syncSafetyTimerTick(); });
+window.isSafetyTimerActive = () => !!safetyTimerInterval;
+
 function updateTimerDisplay() {
   document.getElementById('timer-countdown').textContent = formatTime(timerSecondsLeft);
 }
 
 function formatTime(secs) {
-  const m = Math.floor(secs / 60).toString().padStart(2, '0');
-  const s = (secs % 60).toString().padStart(2, '0');
+  const safe = Math.max(0, Math.floor(Number(secs) || 0));
+  const m = Math.floor(safe / 60).toString().padStart(2, '0');
+  const s = (safe % 60).toString().padStart(2, '0');
   return `${m}:${s}`;
 }
 
 
 /* ═══════════════════════════════════════════════════════════════
-   [FAKECALL] Looping Ringtone
+   [FAKECALL] Instant-Stop Looping Ringtone + Vibration
 ═══════════════════════════════════════════════════════════════ */
 let ringActive = false;
+let ringMasterGain = null;
+let ringOscs = [];
+let ringLoopTimer = null;
+let ringVibTimer = null;
+let fakeCallDelayTimer = null;
+
 const ANDROID_MELODY = [
   [659,0.12,0.5],[784,0.12,0.5],[988,0.12,0.55],[1047,0.18,0.6],
   [988,0.10,0.45],[1047,0.28,0.65],
@@ -642,110 +870,247 @@ const ANDROID_MELODY = [
   [0,0.70,0.0],
 ];
 
-function scheduleRingCycle(startTime) {
-  if (!ringActive) return;
-  const ctx = getAudioContext();
-  let offset = 0, cycleDuration = 0;
-  ANDROID_MELODY.forEach(([freq, dur, vol]) => {
-    cycleDuration += dur;
-    if (freq === 0) { offset += dur; return; }
-    const osc  = ctx.createOscillator();
-    const gain = ctx.createGain();
-    const vibrato     = ctx.createOscillator();
-    const vibratoGain = ctx.createGain();
-    vibrato.frequency.value = 5.5; vibratoGain.gain.value = 6;
-    vibrato.connect(vibratoGain); vibratoGain.connect(osc.frequency);
-    osc.connect(gain); gain.connect(ctx.destination);
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(freq, startTime + offset);
-    const t = startTime + offset;
-    gain.gain.setValueAtTime(0, t);
-    gain.gain.linearRampToValueAtTime(vol, t + 0.015);
-    gain.gain.setValueAtTime(vol * 0.85, t + dur * 0.4);
-    gain.gain.linearRampToValueAtTime(0.001, t + dur - 0.01);
-    vibrato.start(t); vibrato.stop(t + dur + 0.02);
-    osc.start(t);     osc.stop(t + dur + 0.02);
-    offset += dur;
-  });
-  setTimeout(() => { if (ringActive) scheduleRingCycle(getAudioContext().currentTime + 0.05); }, (cycleDuration - 0.08) * 1000);
+function buzzRingPattern() {
+  try {
+    if (localStorage.getItem('safeher_vibrate') === '0') return;
+    if (navigator.vibrate) navigator.vibrate([450, 300, 450, 1000]);
+  } catch (e) {}
 }
 
-function startRingtone() { ringActive = true; scheduleRingCycle(getAudioContext().currentTime + 0.1); }
-function stopRingtone()  { ringActive = false; }
+function scheduleRingCycle(startTime) {
+  if (!ringActive) return;
+  try {
+    const ctx = getAudioContext();
+    if (!ringMasterGain) {
+      ringMasterGain = ctx.createGain();
+      ringMasterGain.gain.setValueAtTime(1, ctx.currentTime);
+      ringMasterGain.connect(ctx.destination);
+    }
+    let offset = 0, cycleDuration = 0;
+    ANDROID_MELODY.forEach(([freq, dur, vol]) => {
+      cycleDuration += dur;
+      if (freq === 0) { offset += dur; return; }
+      const osc  = ctx.createOscillator();
+      const gain = ctx.createGain();
+      const vibrato     = ctx.createOscillator();
+      const vibratoGain = ctx.createGain();
+      vibrato.frequency.value = 5.5; vibratoGain.gain.value = 6;
+      vibrato.connect(vibratoGain); vibratoGain.connect(osc.frequency);
+      osc.connect(gain); gain.connect(ringMasterGain);
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, startTime + offset);
+      const t = startTime + offset;
+      gain.gain.setValueAtTime(0, t);
+      gain.gain.linearRampToValueAtTime(vol, t + 0.015);
+      gain.gain.setValueAtTime(vol * 0.85, t + dur * 0.4);
+      gain.gain.linearRampToValueAtTime(0.001, t + dur - 0.01);
+      vibrato.start(t); vibrato.stop(t + dur + 0.02);
+      osc.start(t);     osc.stop(t + dur + 0.02);
+      ringOscs.push(osc, vibrato);
+      offset += dur;
+    });
+    ringLoopTimer = setTimeout(() => {
+      ringOscs = [];
+      if (ringActive) scheduleRingCycle(getAudioContext().currentTime + 0.05);
+    }, (cycleDuration - 0.08) * 1000);
+  } catch (e) { console.warn('Ringtone err:', e); }
+}
+
+function startRingtone() {
+  stopRingtone();
+  ringActive = true;
+  scheduleRingCycle(getAudioContext().currentTime + 0.05);
+  buzzRingPattern();
+  ringVibTimer = setInterval(() => { if (ringActive) buzzRingPattern(); }, 2600);
+}
+
+function stopRingtone() {
+  ringActive = false;
+  if (ringLoopTimer) { clearTimeout(ringLoopTimer); ringLoopTimer = null; }
+  if (ringVibTimer) { clearInterval(ringVibTimer); ringVibTimer = null; }
+  try { if (navigator.vibrate) navigator.vibrate(0); } catch (e) {}
+  if (ringMasterGain) {
+    try {
+      const ctx = audioCtx;
+      if (ctx) {
+        ringMasterGain.gain.cancelScheduledValues(ctx.currentTime);
+        ringMasterGain.gain.setValueAtTime(ringMasterGain.gain.value, ctx.currentTime);
+        ringMasterGain.gain.linearRampToValueAtTime(0.0001, ctx.currentTime + 0.02);
+      }
+      const oldGain = ringMasterGain;
+      setTimeout(() => { try { oldGain.disconnect(); } catch (e) {} }, 40);
+    } catch (e) {}
+    ringMasterGain = null;
+  }
+  const oscs = ringOscs.splice(0);
+  oscs.forEach(o => { try { o.stop(); } catch (e) {} try { o.disconnect(); } catch (e) {} });
+}
 
 function startFakeCall() {
   getAudioContext();
+  if (fakeCallDelayTimer) { clearTimeout(fakeCallDelayTimer); fakeCallDelayTimer = null; }
   const callerName = document.getElementById('fake-caller-input').value.trim() || 'Mom';
-  const delaySecs  = parseInt(document.getElementById('fake-call-delay').value);
+  const delaySecs  = parseInt(document.getElementById('fake-call-delay').value, 10) || 0;
   if (delaySecs === 0) showFakeCall(callerName);
   else {
     showStatus(`Fake call from "${callerName}" coming in ${delaySecs} seconds...`, 'info', (delaySecs + 1) * 1000);
-    setTimeout(() => showFakeCall(callerName), delaySecs * 1000);
+    fakeCallDelayTimer = setTimeout(() => { fakeCallDelayTimer = null; showFakeCall(callerName); }, delaySecs * 1000);
   }
 }
+
 function showFakeCall(name) {
+  /* Never cover an active real SOS screen */
+  if (window.SafeHerSOS && window.SafeHerSOS.isActive() && !window.SafeHerSOS.state().practice) return;
   document.getElementById('fake-caller-name').textContent = name;
   document.getElementById('fake-call-overlay').classList.remove('hidden');
   startRingtone();
 }
-function endFakeCall() {
+
+function cancelFakeCall(silent = false) {
+  if (fakeCallDelayTimer) { clearTimeout(fakeCallDelayTimer); fakeCallDelayTimer = null; }
+  const overlay = document.getElementById('fake-call-overlay');
+  const wasVisible = overlay && !overlay.classList.contains('hidden');
+  if (wasVisible) {
+    if (typeof window.endFakeCall === 'function') window.endFakeCall(silent);
+    else { stopRingtone(); overlay.classList.add('hidden'); }
+  } else {
+    stopRingtone();
+  }
+}
+window.cancelFakeCall = cancelFakeCall;
+
+function endFakeCall(silent = false) {
+  if (fakeCallDelayTimer) { clearTimeout(fakeCallDelayTimer); fakeCallDelayTimer = null; }
   stopRingtone();
   document.getElementById('fake-call-overlay').classList.add('hidden');
-  showStatus('Call ended.', 'info');
+  if (!silent) showStatus('Call ended.', 'info');
 }
+
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape') {
+    const o = document.getElementById('fake-call-overlay');
+    if (o && !o.classList.contains('hidden')) window.endFakeCall();
+  }
+});
+
+window.isFakeCallActive = () => {
+  const o = document.getElementById('fake-call-overlay');
+  return !!(fakeCallDelayTimer || ringActive || (o && !o.classList.contains('hidden')));
+};
 
 
 /* ═══════════════════════════════════════════════════════════════
-   [TRACKER] Live GPS + ML stationary detection
+   [TRACKER] Live GPS + Time-Based Stationary Detection + Wake Lock
 ═══════════════════════════════════════════════════════════════ */
+async function acquireTrackerWakeLock() {
+  try {
+    if (liveWatchId === null || !navigator.wakeLock || !navigator.wakeLock.request) return;
+    const sentinel = await navigator.wakeLock.request('screen');
+    if (liveWatchId === null) { sentinel.release().catch(() => {}); return; }
+    if (trackerWakeLock && trackerWakeLock !== sentinel) trackerWakeLock.release().catch(() => {});
+    trackerWakeLock = sentinel;
+  } catch (e) {}
+}
+
+function releaseTrackerWakeLock() {
+  if (trackerWakeLock) {
+    try { trackerWakeLock.release().catch(() => {}); } catch (e) {}
+    trackerWakeLock = null;
+  }
+}
+
 function startLiveTracker() {
   getAudioContext();
   if (!navigator.geolocation) { showStatus('Geolocation not supported.', ''); return; }
+  if (liveWatchId !== null) { showStatus('Live tracker is already running.', 'info', 3000); return; }
+
   document.getElementById('tracker-start-btn').classList.add('hidden');
   document.getElementById('tracker-stop-btn').classList.remove('hidden');
   document.getElementById('tracker-location-box').classList.remove('hidden');
   document.getElementById('tracker-status-pill').className = 'tracker-pill on';
   document.getElementById('tracker-status-text').textContent = 'Tracker is ACTIVE — updating live';
+  document.getElementById('tracker-coords').textContent = 'Waiting for GPS...';
+  document.getElementById('tracker-last-updated').textContent = '—';
   showStatus('Live tracker started!', 'success', 4000);
   playSuccessSound();
+
   stationaryAlerted = false;
+  stationaryAnchor  = null;
   locationHistory   = [];
+  lastTrackerUpdate = null;
+
   liveWatchId = navigator.geolocation.watchPosition(
     onTrackerLocationUpdate,
     (err) => showStatus('Location update failed: ' + err.message, '', 4000),
     { enableHighAccuracy: true, maximumAge: 0, timeout: 30000 }
   );
-  trackerDisplayTimer = setInterval(updateTrackerTimeAgo, 1000);
+  trackerDisplayTimer = setInterval(() => {
+    updateTrackerTimeAgo();
+    checkStationaryML();
+  }, 1000);
+  /* Periodic 30s fallback poll in case watchPosition goes quiet while stationary */
+  trackerPollTimer = setInterval(() => {
+    if (liveWatchId === null) return;
+    if (!lastTrackerUpdate || Date.now() - lastTrackerUpdate >= 28000) {
+      navigator.geolocation.getCurrentPosition(
+        onTrackerLocationUpdate,
+        () => {},
+        { enableHighAccuracy: true, maximumAge: 5000, timeout: 15000 }
+      );
+    }
+  }, 30000);
+  acquireTrackerWakeLock();
 }
 
 function stopLiveTracker() {
   if (liveWatchId !== null) { navigator.geolocation.clearWatch(liveWatchId); liveWatchId = null; }
-  clearInterval(trackerDisplayTimer);
+  clearInterval(trackerDisplayTimer); trackerDisplayTimer = null;
+  clearInterval(trackerPollTimer); trackerPollTimer = null;
+  lastTrackerUpdate = null;
+  stationaryAnchor = null;
+  stationaryAlerted = false;
+  releaseTrackerWakeLock();
+
   document.getElementById('tracker-start-btn').classList.remove('hidden');
   document.getElementById('tracker-stop-btn').classList.add('hidden');
   document.getElementById('tracker-status-pill').className = 'tracker-pill off';
   document.getElementById('tracker-status-text').textContent = 'Tracker is OFF';
   document.getElementById('tracker-location-box').classList.add('hidden');
-  document.getElementById('tracker-share-btn').style.display = 'none';
+  const shareBtn = document.getElementById('tracker-share-btn');
+  if (shareBtn) { shareBtn.style.display = ''; shareBtn.classList.add('hidden'); }
   document.getElementById('stationary-alert').classList.add('hidden');
   showStatus('Live tracker stopped.', 'info');
 }
 
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && liveWatchId !== null) acquireTrackerWakeLock();
+});
+window.isLiveTrackerActive = () => liveWatchId !== null;
+
 function onTrackerLocationUpdate(position) {
-  const lat  = position.coords.latitude.toFixed(6);
-  const lng  = position.coords.longitude.toFixed(6);
+  const latNum = position.coords.latitude;
+  const lngNum = position.coords.longitude;
+  const lat  = latNum.toFixed(6);
+  const lng  = lngNum.toFixed(6);
   const time = Date.now();
   currentLocation = { lat, lng };
   lastTrackerUpdate = time;
   const mapsLink = buildMapsLink(lat, lng);
-  document.getElementById('tracker-coords').textContent     = `Lat: ${lat}  |  Long: ${lng}`;
-  document.getElementById('tracker-maps-link').href          = mapsLink;
-  document.getElementById('tracker-last-updated').textContent = 'Just updated';
+  window._currentMapsLink = mapsLink;
+  document.getElementById('tracker-coords').textContent       = `Lat: ${lat}  |  Long: ${lng}`;
+  document.getElementById('tracker-maps-link').href            = mapsLink;
+  document.getElementById('tracker-last-updated').textContent  = 'Just updated';
   const shareBtn = document.getElementById('tracker-share-btn');
-  shareBtn.style.display = 'block';
-  shareBtn.classList.remove('hidden');
-  locationHistory.push({ lat: parseFloat(lat), lng: parseFloat(lng), time });
-  if (locationHistory.length > 10) locationHistory.shift();
+  if (shareBtn) { shareBtn.style.display = ''; shareBtn.classList.remove('hidden'); }
+
+  const pt = { lat: latNum, lng: lngNum, time };
+  locationHistory.push(pt);
+  const cutoff = time - 15 * 60 * 1000;
+  locationHistory = locationHistory.filter(p => p.time >= cutoff).slice(-300);
+
+  if (!stationaryAnchor || gpsDistanceMeters(stationaryAnchor, pt) >= 50) {
+    stationaryAnchor = { lat: latNum, lng: lngNum, since: time };
+  }
   checkStationaryML();
 }
 
@@ -762,27 +1127,21 @@ function updateTrackerTimeAgo() {
 function shareTrackerLocation() {
   if (!currentLocation) { showStatus('No location yet.', ''); return; }
   const mapsLink = buildMapsLink(currentLocation.lat, currentLocation.lng);
-  const msg = encodeURIComponent(`📍 Live Location Update\nI am currently here: ${mapsLink}\nThis is my real-time GPS location from SafeHer app.`);
-  window.open(`https://wa.me/?text=${msg}`, '_blank');
+  const text = `📍 Live Location Update\nI am currently here: ${mapsLink}\nThis is my real-time GPS location from SafeHer app.`;
+  const primary = getPrimaryContact();
+  const waTarget = primary ? formatForWhatsApp(primary.phone) : '';
+  window.open(`https://wa.me/${waTarget}?text=${encodeURIComponent(text)}`, '_blank', 'noopener');
   playAlertChime();
-  showStatus('Opening WhatsApp...', 'success', 3000);
+  showStatus(primary ? `Opening WhatsApp for ${primary.name}...` : 'Opening WhatsApp...', 'success', 3000);
 }
 
 function checkStationaryML() {
-  if (stationaryAlerted || locationHistory.length < 3) return;
-  const fiveMinAgo   = Date.now() - 5 * 60 * 1000;
-  const recentPoints = locationHistory.filter(p => p.time > fiveMinAgo);
-  if (recentPoints.length < 3) return;
-  let maxDistMeters = 0;
-  for (let i = 0; i < recentPoints.length; i++)
-    for (let j = i + 1; j < recentPoints.length; j++) {
-      const d = gpsDistanceMeters(recentPoints[i], recentPoints[j]);
-      if (d > maxDistMeters) maxDistMeters = d;
-    }
-  const spanMinutes = Math.round((recentPoints[recentPoints.length-1].time - recentPoints[0].time) / 60000);
-  if (maxDistMeters < 50 && spanMinutes >= 5) {
+  if (stationaryAlerted || !stationaryAnchor) return;
+  const elapsedMs = Date.now() - stationaryAnchor.since;
+  if (elapsedMs >= 5 * 60 * 1000) {
+    const minutes = Math.max(5, Math.round(elapsedMs / 60000));
     stationaryAlerted = true;
-    showStationaryAlert(spanMinutes);
+    showStationaryAlert(minutes);
   }
 }
 
@@ -806,109 +1165,357 @@ function showStationaryAlert(minutes) {
 function dismissStationaryAlert() {
   document.getElementById('stationary-alert').classList.add('hidden');
   stationaryAlerted = false;
+  if (stationaryAnchor) stationaryAnchor = { ...stationaryAnchor, since: Date.now() };
   playSuccessSound();
-  showStatus('Glad you are safe!', 'success');
+  showStatus('Glad you are safe! Monitoring resumed.', 'success');
 }
 
 
 /* ═══════════════════════════════════════════════════════════════
-   [EVIDENCE] Photo + 10-sec quick audio
+   [EVIDENCE] IndexedDB Persistence + Photo + 10-sec quick audio
 ═══════════════════════════════════════════════════════════════ */
-function toggleAutoEvidence(enabled) {
+const SafeHerEvidence = (function () {
+  const DB_NAME = 'safeher_evidence_v1', DB_VER = 1;
+  const MAX_AUDIO = 20, MAX_PHOTOS = 30;
+  let dbPromise = null;
+  const renderedPhotoIds = new Set();
+
+  function openDB() {
+    if (dbPromise) return dbPromise;
+    if (typeof indexedDB === 'undefined') return Promise.resolve(null);
+    dbPromise = new Promise(resolve => {
+      try {
+        const req = indexedDB.open(DB_NAME, DB_VER);
+        req.onupgradeneeded = () => {
+          const db = req.result;
+          if (!db.objectStoreNames.contains('audio')) db.createObjectStore('audio', { keyPath: 'id' });
+          if (!db.objectStoreNames.contains('photos')) db.createObjectStore('photos', { keyPath: 'id' });
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => resolve(null);
+      } catch (e) { resolve(null); }
+    });
+    return dbPromise;
+  }
+
+  async function putTrim(storeName, record, maxItems) {
+    const db = await openDB();
+    if (!db) return;
+    await new Promise(resolve => {
+      try {
+        const tx = db.transaction(storeName, 'readwrite');
+        const store = tx.objectStore(storeName);
+        store.put(record);
+        const allReq = store.getAllKeys();
+        allReq.onsuccess = () => {
+          const keys = (allReq.result || []).slice().sort((a, b) => Number(b) - Number(a));
+          keys.slice(maxItems).forEach(k => { try { store.delete(k); } catch (e) {} });
+        };
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+      } catch (e) { resolve(); }
+    });
+  }
+
+  async function saveAudio(rec) {
+    if (!rec || !rec.blob) return;
+    await putTrim('audio', {
+      id: rec.id,
+      name: rec.name,
+      blob: rec.blob,
+      mime: rec.blob.type || 'audio/webm',
+      durationSec: rec.durationSec,
+      createdAt: rec.createdAt,
+    }, MAX_AUDIO);
+  }
+
+  async function deleteAudio(id) {
+    const db = await openDB();
+    if (!db) return;
+    await new Promise(resolve => {
+      try {
+        const tx = db.transaction('audio', 'readwrite');
+        tx.objectStore('audio').delete(id);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+      } catch (e) { resolve(); }
+    });
+  }
+
+  async function loadAll(storeName) {
+    const db = await openDB();
+    if (!db) return [];
+    return new Promise(resolve => {
+      try {
+        const tx = db.transaction(storeName, 'readonly');
+        const req = tx.objectStore(storeName).getAll();
+        req.onsuccess = () => resolve((req.result || []).sort((a, b) => Number(b.id) - Number(a.id)));
+        req.onerror = () => resolve([]);
+      } catch (e) { resolve([]); }
+    });
+  }
+
+  function addPhotoToUI(photo, persist = true) {
+    if (!photo || !photo.dataUrl) return;
+    const gallery = document.getElementById('evidence-photo-gallery');
+    const photoEl = document.getElementById('evidence-photo');
+    const photoDiv = document.getElementById('photo-result');
+    const downloadEl = document.getElementById('photo-download');
+    const tsEl = document.getElementById('photo-timestamp');
+    const resultsDiv = document.getElementById('evidence-results');
+    const pid = photo.id || Date.now();
+    if (renderedPhotoIds.has(pid)) return;
+    renderedPhotoIds.add(pid);
+
+    if (gallery) {
+      const idx = gallery.children.length + 1;
+      const item = document.createElement('div');
+      item.className = 'evidence-photo-item';
+      item.dataset.photoId = String(pid);
+      const image = document.createElement('img');
+      image.className = 'evidence-photo';
+      image.src = photo.dataUrl;
+      image.alt = `${photo.side === 'front' ? 'Front' : 'Back'} camera photo ${idx}`;
+      const link = document.createElement('a');
+      link.className = 'evidence-action-btn';
+      link.href = photo.dataUrl;
+      link.download = photo.name || `safeher-evidence-${idx}.jpg`;
+      link.textContent = `Save photo ${idx}`;
+      item.append(image, link);
+      gallery.appendChild(item);
+    }
+    if (photoEl) { photoEl.src = photo.dataUrl; photoEl.classList.add('hidden'); }
+    if (downloadEl) { downloadEl.href = photo.dataUrl; downloadEl.download = photo.name || 'safeher-evidence.jpg'; }
+    if (tsEl) tsEl.textContent = photo.createdAt || new Date().toLocaleString('en-IN');
+    if (photoDiv) photoDiv.classList.remove('hidden');
+    if (resultsDiv) resultsDiv.classList.remove('hidden');
+
+    if (persist) {
+      putTrim('photos', {
+        id: pid,
+        name: photo.name || `safeher-evidence-${pid}.jpg`,
+        dataUrl: photo.dataUrl,
+        side: photo.side || 'back',
+        createdAt: photo.createdAt || new Date().toLocaleString('en-IN'),
+      }, MAX_PHOTOS);
+    }
+  }
+
+  async function hydrate() {
+    try {
+      const [audios, photos] = await Promise.all([loadAll('audio'), loadAll('photos')]);
+      if (audios.length) {
+        const existingIds = new Set(savedRecordings.map(r => r.id));
+        audios.forEach(a => {
+          if (!a || !a.blob || existingIds.has(a.id)) return;
+          savedRecordings.push({
+            id: a.id,
+            name: a.name,
+            url: URL.createObjectURL(a.blob),
+            blob: a.blob,
+            durationSec: a.durationSec || 1,
+            createdAt: a.createdAt || '',
+          });
+        });
+        savedRecordings.sort((a, b) => Number(b.id) - Number(a.id));
+        renderRecordings();
+      }
+      if (photos.length) {
+        photos.slice().reverse().forEach(p => addPhotoToUI(p, false));
+      }
+    } catch (e) { console.warn('Evidence hydrate skipped:', e); }
+  }
+
+  async function clearAll() {
+    renderedPhotoIds.clear();
+    savedRecordings.forEach(r => { try { URL.revokeObjectURL(r.url); } catch (e) {} });
+    savedRecordings = [];
+    if (quickAudioUrl) { try { URL.revokeObjectURL(quickAudioUrl); } catch (e) {} quickAudioUrl = null; }
+    const db = await openDB();
+    if (!db) return;
+    await new Promise(resolve => {
+      try {
+        const tx = db.transaction(['audio', 'photos'], 'readwrite');
+        tx.objectStore('audio').clear();
+        tx.objectStore('photos').clear();
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+      } catch (e) { resolve(); }
+    });
+  }
+
+  return { saveAudio, deleteAudio, addPhotoToUI, hydrate, clearAll };
+})();
+window.SafeHerEvidence = SafeHerEvidence;
+
+function pickSupportedAudioMime() {
+  if (typeof MediaRecorder === 'undefined' || typeof MediaRecorder.isTypeSupported !== 'function') return '';
+  const candidates = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus'];
+  for (const m of candidates) {
+    try { if (MediaRecorder.isTypeSupported(m)) return m; } catch (e) {}
+  }
+  return '';
+}
+
+function extForAudioMime(mime) {
+  const m = String(mime || '').toLowerCase();
+  if (m.includes('mp4') || m.includes('aac')) return 'm4a';
+  if (m.includes('ogg')) return 'ogg';
+  return 'webm';
+}
+
+function isMobileDevice() {
+  try { if (navigator.userAgentData && navigator.userAgentData.mobile === true) return true; } catch (e) {}
+  try { return !!(window.matchMedia && matchMedia('(pointer: coarse)').matches && (navigator.maxTouchPoints > 0 || 'ontouchstart' in window)); } catch (e) { return false; }
+}
+
+function loadAutoEvidencePref() {
+  let enabled = false;
+  try { enabled = localStorage.getItem('safeher_auto_evidence') === '1'; } catch (e) {}
   autoEvidenceEnabled = enabled;
-  document.getElementById('evidence-auto-label').textContent = `Auto-capture on SOS: ${enabled ? 'ON ' : 'OFF'}`;
-  showStatus(enabled
+  const toggle = document.getElementById('evidence-auto-toggle');
+  const label = document.getElementById('evidence-auto-label');
+  if (toggle) toggle.checked = enabled;
+  if (label) label.textContent = `Auto-capture on SOS: ${enabled ? 'ON' : 'OFF'}`;
+}
+
+function toggleAutoEvidence(enabled) {
+  autoEvidenceEnabled = !!enabled;
+  try { localStorage.setItem('safeher_auto_evidence', autoEvidenceEnabled ? '1' : '0'); } catch (e) {}
+  const label = document.getElementById('evidence-auto-label');
+  if (label) label.textContent = `Auto-capture on SOS: ${autoEvidenceEnabled ? 'ON' : 'OFF'}`;
+  showStatus(autoEvidenceEnabled
     ? 'Auto-evidence ON — photo + audio captured on SOS.'
-    : 'Auto-evidence OFF.', enabled ? 'success' : 'info', 3000);
+    : 'Auto-evidence OFF.', autoEvidenceEnabled ? 'success' : 'info', 3000);
 }
 
 async function captureEvidenceManual() {
   getAudioContext();
+  if (manualCaptureBusy) { showStatus('Evidence capture is already running…', 'info', 3000); return; }
+  manualCaptureBusy = true;
   const st = document.getElementById('evidence-state');
   showStatus('Capturing evidence...', 'info', 6000);
-  window.setState?.(st, 'loading', 'Capturing a photo and 10 seconds of audio…');
-  await captureEvidenceAuto();
-  const got = ['photo-result', 'audio-result'].some(id => !document.getElementById(id).classList.contains('hidden'));
-  if (got) st?.replaceChildren();
-  else window.setState?.(st, 'error', 'Nothing was captured. Allow camera and microphone in your browser settings, then try again.', captureEvidenceManual);
+  window.setState?.(st, 'loading', 'Capturing photos and 10 seconds of audio…');
+  try {
+    const res = await captureEvidenceAuto();
+    const gotPhoto = res && res.photos > 0;
+    const gotAudio = res && res.audio === true;
+    if (gotPhoto || gotAudio) {
+      st?.replaceChildren();
+    } else {
+      window.setState?.(st, 'error', 'Nothing was captured. Allow camera and microphone in your browser settings, then try again.', captureEvidenceManual);
+    }
+  } finally {
+    manualCaptureBusy = false;
+  }
 }
 
 async function captureEvidenceAuto() {
-  await Promise.allSettled([capturePhotoSequence(), recordAudio(10)]);
+  const [photoRes, audioRes] = await Promise.allSettled([capturePhotoSequence(), recordAudio(10)]);
+  return {
+    photos: photoRes.status === 'fulfilled' ? Number(photoRes.value || 0) : 0,
+    audio: audioRes.status === 'fulfilled' ? !!audioRes.value : false,
+  };
 }
 
 async function capturePhoto() {
   return capturePhotoSequence();
 }
 
+async function waitForVideoFrame(videoEl, timeoutMs = 1800) {
+  if (videoEl.readyState >= 2 && videoEl.videoWidth > 0) return true;
+  await new Promise(resolve => {
+    let settled = false;
+    const done = () => { if (!settled) { settled = true; videoEl.removeEventListener('loadeddata', done); resolve(); } };
+    videoEl.addEventListener('loadeddata', done, { once: true });
+    setTimeout(done, timeoutMs);
+  });
+  try { await videoEl.play(); } catch (e) {}
+  return videoEl.readyState >= 2 && videoEl.videoWidth > 0;
+}
+
 async function capturePhotoSequence() {
   const videoEl = document.getElementById('evidence-video');
-  const photoEl = document.getElementById('evidence-photo');
-  const photoDiv = document.getElementById('photo-result');
-  const downloadEl = document.getElementById('photo-download');
-  const tsEl = document.getElementById('photo-timestamp');
-  const resultsDiv = document.getElementById('evidence-results');
-  const gallery = document.getElementById('evidence-photo-gallery');
   const photos = [];
+  let permDeniedErr = false;
+  let activeStream = null;
+  const stopActive = () => {
+    if (activeStream) { activeStream.getTracks().forEach(t => { try { t.stop(); } catch (e) {} }); activeStream = null; }
+    if (videoEl) { videoEl.srcObject = null; videoEl.classList.add('hidden'); }
+  };
+
   try {
-    if (!navigator.mediaDevices?.getUserMedia) throw new Error('camera-unavailable');
-    const cameraSequence = [
-      'environment', 'environment', 'environment',
-      'user', 'user', 'user',
-    ];
-    for (let i = 0; i < cameraSequence.length; i++) {
-      const facingMode = cameraSequence[i];
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode, width: 640, height: 480 }
-      });
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) throw new Error('camera-unavailable');
+    const plans = isMobileDevice()
+      ? [{ facingMode: 'environment', shots: 3, side: 'back' }, { facingMode: 'user', shots: 3, side: 'front' }]
+      : [{ facingMode: null, shots: 3, side: 'front' }];
+
+    for (const plan of plans) {
+      let stream = null;
+      try {
+        const videoConstraint = plan.facingMode
+          ? { facingMode: { ideal: plan.facingMode }, width: { ideal: 640 }, height: { ideal: 480 } }
+          : { width: { ideal: 640 }, height: { ideal: 480 } };
+        stream = await navigator.mediaDevices.getUserMedia({ video: videoConstraint });
+      } catch (e) {
+        if (e && /^(NotAllowedError|SecurityError|PermissionDeniedError)$/.test(e.name || '')) {
+          permDeniedErr = true;
+          break;
+        }
+        continue;
+      }
+      activeStream = stream;
       videoEl.srcObject = stream;
       videoEl.classList.remove('hidden');
-      await new Promise(resolve => {
-        videoEl.onloadedmetadata = resolve;
-        setTimeout(resolve, 1500);
+      const ready = await waitForVideoFrame(videoEl, 1800);
+      if (ready) {
+        await new Promise(r => setTimeout(r, 450)); /* let auto-exposure settle */
+        let detectedSide = plan.side;
+        try {
+          const fm = stream.getVideoTracks()[0]?.getSettings?.().facingMode;
+          if (fm === 'environment') detectedSide = 'back';
+          else if (fm === 'user') detectedSide = 'front';
+        } catch (e) {}
+        for (let s = 0; s < plan.shots; s++) {
+          if (s > 0) await new Promise(r => setTimeout(r, 450));
+          if (videoEl.readyState < 2 || !videoEl.videoWidth) continue;
+          const canvas = document.createElement('canvas');
+          canvas.width = videoEl.videoWidth || 640;
+          canvas.height = videoEl.videoHeight || 480;
+          canvas.getContext('2d').drawImage(videoEl, 0, 0, canvas.width, canvas.height);
+          photos.push({ dataUrl: canvas.toDataURL('image/jpeg', 0.8), side: detectedSide });
+        }
+      }
+      stopActive();
+    }
+
+    if (photos.length) {
+      const createdAt = new Date().toLocaleString('en-IN');
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+      photos.forEach((photo, index) => {
+        SafeHerEvidence.addPhotoToUI({
+          id: Date.now() + index,
+          name: `safeher-evidence-${stamp}-${index + 1}-${photo.side}.jpg`,
+          dataUrl: photo.dataUrl,
+          side: photo.side,
+          createdAt,
+        }, true);
       });
-      await videoEl.play();
-      await new Promise(resolve => setTimeout(resolve, 500));
-      const canvas = document.createElement('canvas');
-      canvas.width = videoEl.videoWidth || 640;
-      canvas.height = videoEl.videoHeight || 480;
-      canvas.getContext('2d').drawImage(videoEl, 0, 0);
-      photos.push({ dataUrl: canvas.toDataURL('image/jpeg', 0.85), facingMode });
-      stream.getTracks().forEach(track => track.stop());
-      videoEl.srcObject = null;
-      videoEl.classList.add('hidden');
+      playSuccessSound();
+      showStatus(`${photos.length} evidence photo${photos.length === 1 ? '' : 's'} captured and saved.`, 'success', 5000);
+      return photos.length;
     }
-    if (gallery) {
-      gallery.replaceChildren(...photos.map((photo, index) => {
-        const item = document.createElement('div');
-        item.className = 'evidence-photo-item';
-        const image = document.createElement('img');
-        image.className = 'evidence-photo';
-        image.src = photo.dataUrl;
-        image.alt = `${photo.facingMode === 'user' ? 'Front' : 'Back'} camera photo ${index + 1}`;
-        const link = document.createElement('a');
-        link.className = 'evidence-action-btn';
-        link.href = photo.dataUrl;
-        link.download = `safeher-evidence-${index + 1}-${photo.facingMode === 'user' ? 'front' : 'back'}.jpg`;
-        link.textContent = `Save photo ${index + 1}`;
-        item.append(image, link);
-        return item;
-      }));
-    }
-    photoEl.src = photos[0].dataUrl;
-    photoEl.classList.add('hidden');
-    downloadEl.href = photos[0].dataUrl;
-    tsEl.textContent = '' + new Date().toLocaleString('en-IN');
-    photoDiv.classList.remove('hidden');
-    resultsDiv.classList.remove('hidden');
-    playSuccessSound();
-    showStatus('Six evidence photos captured: three front and three back camera.', 'success', 5000);
+
+    showStatus(permDeniedErr ? 'Camera access denied. Allow camera in browser settings.' : 'No working camera found.', '', 5000);
+    return 0;
   } catch (err) {
-    if (videoEl.srcObject) videoEl.srcObject.getTracks().forEach(track => track.stop());
-    videoEl.srcObject = null;
-    videoEl.classList.add('hidden');
+    stopActive();
     console.warn('Photo sequence failed:', err);
-    showStatus('Camera access denied.', '', 5000);
+    const denied = err && /^(NotAllowedError|SecurityError|PermissionDeniedError)$/.test(err.name || '');
+    showStatus(denied ? 'Camera access denied.' : 'Camera unavailable.', '', 5000);
+    return 0;
+  } finally {
+    stopActive();
   }
 }
 
@@ -918,46 +1525,101 @@ async function recordAudio(seconds = 10) {
   const downloadEl = document.getElementById('audio-download');
   const tsEl = document.getElementById('audio-timestamp');
   const resultsDiv = document.getElementById('evidence-results');
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof MediaRecorder === 'undefined') {
+    showStatus('Audio recording is not supported in this browser.', '', 5000);
+    return false;
+  }
+  let stream = null;
   try {
-    const stream   = await navigator.mediaDevices.getUserMedia({ audio: true });
-    const recorder = new MediaRecorder(stream);
-    const chunks   = [];
-    recorder.ondataavailable = e => { if (e.data.size > 0) chunks.push(e.data); };
-    recorder.onstop = () => {
-      stream.getTracks().forEach(t => t.stop());
-      const blob = new Blob(chunks, { type: 'audio/webm' });
-      const url  = URL.createObjectURL(blob);
-      audioEl.src = url;
-      downloadEl.href = url;
-      tsEl.textContent = '' + new Date().toLocaleString('en-IN');
-      audioDiv.classList.remove('hidden');
-      resultsDiv.classList.remove('hidden');
-      showStatus('Audio recorded!', 'success', 4000);
-    };
-    recorder.start();
-    showStatus(`Recording for ${seconds} seconds...`, 'info', seconds * 1000);
-    setTimeout(() => { if (recorder.state === 'recording') recorder.stop(); }, seconds * 1000);
+    stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+    const mime = pickSupportedAudioMime();
+    const recorder = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
+    const chunks = [];
+    const startedAt = Date.now();
+    let stopTimer = null;
+
+    return await new Promise(resolve => {
+      let finished = false;
+      const done = ok => {
+        if (finished) return;
+        finished = true;
+        if (stopTimer) clearTimeout(stopTimer);
+        if (stream) stream.getTracks().forEach(t => { try { t.stop(); } catch (e) {} });
+        resolve(ok);
+      };
+
+      recorder.ondataavailable = e => { if (e.data && e.data.size > 0) chunks.push(e.data); };
+      recorder.onerror = () => done(false);
+      recorder.onstop = () => {
+        const finalMime = recorder.mimeType || mime || 'audio/webm';
+        const blob = new Blob(chunks, { type: finalMime });
+        if (!blob.size) { done(false); return; }
+        const ext = extForAudioMime(finalMime);
+        const dt = new Date();
+        const fileName = `safeher-evidence-audio-${dt.toISOString().replace(/[:.]/g, '-').slice(0, 19)}.${ext}`;
+        if (quickAudioUrl) { try { URL.revokeObjectURL(quickAudioUrl); } catch (e) {} }
+        quickAudioUrl = URL.createObjectURL(blob);
+        if (audioEl) audioEl.src = quickAudioUrl;
+        if (downloadEl) { downloadEl.href = quickAudioUrl; downloadEl.download = fileName; }
+        if (tsEl) tsEl.textContent = dt.toLocaleString('en-IN');
+        if (audioDiv) audioDiv.classList.remove('hidden');
+        if (resultsDiv) resultsDiv.classList.remove('hidden');
+
+        /* Also persist in IndexedDB & savedRecordings list so evidence survives reloads */
+        const recItem = {
+          id: Date.now(),
+          name: fileName,
+          url: URL.createObjectURL(blob),
+          blob,
+          durationSec: Math.max(1, Math.round((Date.now() - startedAt) / 1000)),
+          createdAt: dt.toLocaleString('en-IN'),
+        };
+        savedRecordings.unshift(recItem);
+        if (savedRecordings.length > 20) {
+          const old = savedRecordings.pop();
+          try { URL.revokeObjectURL(old.url); } catch (e) {}
+          SafeHerEvidence.deleteAudio(old.id);
+        }
+        SafeHerEvidence.saveAudio(recItem);
+        renderRecordings();
+        showStatus('Audio recorded and saved!', 'success', 4000);
+        done(true);
+      };
+
+      stream.getAudioTracks().forEach(track => {
+        track.addEventListener('ended', () => {
+          if (recorder.state === 'recording') { try { recorder.stop(); } catch (e) { done(false); } }
+        }, { once: true });
+      });
+
+      recorder.start(1000);
+      showStatus(`Recording audio for ${seconds} seconds...`, 'info', seconds * 1000);
+      stopTimer = setTimeout(() => {
+        if (recorder.state === 'recording') { try { recorder.stop(); } catch (e) { done(false); } }
+      }, seconds * 1000);
+    });
   } catch (err) {
+    if (stream) stream.getTracks().forEach(t => { try { t.stop(); } catch (e) {} });
     console.warn('Audio recording failed:', err);
-    showStatus('Microphone access denied.', '', 5000);
+    const denied = err && /^(NotAllowedError|SecurityError|PermissionDeniedError)$/.test(err.name || '');
+    showStatus(denied ? 'Microphone access denied.' : 'Microphone unavailable.', '', 5000);
+    return false;
   }
 }
 
 
 /* ═══════════════════════════════════════════════════════════════
-   [AUDIOREC] NEW — Long-form Audio Evidence Recorder
+   [AUDIOREC] Long-form Audio Evidence Recorder (IndexedDB-backed)
    ─────────────────────────────────────────────────────────────
    Records continuously for the chosen duration (30s/1m/5m/10m).
-   Live volume meter, MM:SS countdown, list of saved recordings
-   with playback + download + delete. Recordings live in memory
-   only (cleared on refresh) — saves them to disk via download
-   instead, since blobs don't fit in localStorage.
+   Live volume meter, MM:SS countdown, Wake Lock, OS-interruption
+   safety, and IndexedDB persistence across page reloads.
 ═══════════════════════════════════════════════════════════════ */
 
 function wireAudioDurationChips() {
   document.querySelectorAll('#audio-duration-chips .duration-chip').forEach(chip => {
     chip.addEventListener('click', () => {
-      if (longRec.recorder) return; // ignore changes mid-recording
+      if (longRec.recorder || longRec.starting) return; // ignore changes mid-recording
       document.querySelectorAll('#audio-duration-chips .duration-chip').forEach(c => c.classList.remove('active'));
       chip.classList.add('active');
       longRec.durationSec = parseInt(chip.dataset.secs, 10);
@@ -965,29 +1627,59 @@ function wireAudioDurationChips() {
   });
 }
 
+async function acquireRecWakeLock() {
+  try {
+    if (!longRec.recorder || !navigator.wakeLock || !navigator.wakeLock.request) return;
+    const sentinel = await navigator.wakeLock.request('screen');
+    if (!longRec.recorder) { sentinel.release().catch(() => {}); return; }
+    if (longRec.wakeLock && longRec.wakeLock !== sentinel) longRec.wakeLock.release().catch(() => {});
+    longRec.wakeLock = sentinel;
+  } catch (e) {}
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && longRec.recorder) acquireRecWakeLock();
+});
+
 async function startAudioRecording() {
   getAudioContext();
-  if (longRec.recorder) { showStatus('A recording is already in progress.', '', 3000); return; }
+  if (longRec.recorder || longRec.starting) { showStatus('A recording is already in progress.', '', 3000); return; }
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof MediaRecorder === 'undefined') {
+    showStatus('Audio recording is not supported in this browser.', '', 6000);
+    return;
+  }
+  longRec.starting = true;
 
   try {
     const stream = await navigator.mediaDevices.getUserMedia({
       audio: { echoCancellation: true, noiseSuppression: true }
     });
+    if (!longRec.starting) { stream.getTracks().forEach(t => t.stop()); return; }
     longRec.stream = stream;
     longRec.chunks = [];
 
-    let mime = '';
-    const candidates = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus'];
-    for (const m of candidates) { if (MediaRecorder.isTypeSupported(m)) { mime = m; break; } }
-
+    const mime = pickSupportedAudioMime();
     const recorder = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
     longRec.recorder = recorder;
+    longRec.starting = false;
 
     recorder.ondataavailable = e => { if (e.data && e.data.size > 0) longRec.chunks.push(e.data); };
     recorder.onstop = handleLongRecStop;
+    recorder.onerror = () => {
+      showStatus('Recording interrupted. Saving what was captured…', '', 5000);
+      stopAudioRecording();
+    };
+
+    /* If OS interrupts microphone (e.g., incoming phone call), stop gracefully and preserve captured audio */
+    stream.getAudioTracks().forEach(track => {
+      track.addEventListener('ended', () => {
+        if (longRec.recorder && longRec.recorder.state === 'recording') stopAudioRecording();
+      }, { once: true });
+    });
 
     recorder.start(1000); // request data every 1s
     longRec.startedAt = Date.now();
+    acquireRecWakeLock();
 
     setupVolumeMeter(stream);
 
@@ -1006,23 +1698,32 @@ async function startAudioRecording() {
 
   } catch (err) {
     console.warn('Audio rec failed:', err);
-    showStatus('Mic permission denied. Allow microphone access in browser.', '', 6000);
+    const denied = err && /^(NotAllowedError|SecurityError|PermissionDeniedError)$/.test(err.name || '');
+    showStatus(denied ? 'Mic permission denied. Allow microphone access in browser.' : 'Could not start microphone.', '', 6000);
     cleanupRecResources();
   }
 }
 
 function stopAudioRecording() {
+  longRec.starting = false;
   if (!longRec.recorder) return;
-  try { longRec.recorder.stop(); } catch (e) { console.warn(e); }
+  try {
+    if (longRec.recorder.state !== 'inactive') longRec.recorder.stop();
+    else cleanupRecResources();
+  } catch (e) { console.warn(e); cleanupRecResources(); }
 }
 
 function handleLongRecStop() {
-  const mime = longRec.recorder.mimeType || 'audio/webm';
+  const mime = (longRec.recorder && longRec.recorder.mimeType) || 'audio/webm';
   const blob = new Blob(longRec.chunks, { type: mime });
-  const url  = URL.createObjectURL(blob);
-  const actualSec = Math.round((Date.now() - longRec.startedAt) / 1000);
-  const ext = mime.includes('mp4') ? 'm4a'
-            : mime.includes('ogg') ? 'ogg' : 'webm';
+  const actualSec = Math.max(1, Math.min(longRec.durationSec, Math.round((Date.now() - longRec.startedAt) / 1000)));
+  if (!blob.size) {
+    cleanupRecResources();
+    showStatus('No audio was captured.', '', 4000);
+    return;
+  }
+  const url = URL.createObjectURL(blob);
+  const ext = extForAudioMime(mime);
   const dt = new Date();
   const fileName = `safeher-audio-${dt.toISOString().replace(/[:.]/g, '-').slice(0,19)}.${ext}`;
 
@@ -1033,22 +1734,27 @@ function handleLongRecStop() {
   savedRecordings.unshift(rec);
   if (savedRecordings.length > 20) {
     const old = savedRecordings.pop();
-    URL.revokeObjectURL(old.url);
+    try { URL.revokeObjectURL(old.url); } catch (e) {}
+    SafeHerEvidence.deleteAudio(old.id);
   }
+  SafeHerEvidence.saveAudio(rec);
   renderRecordings();
   playSuccessSound();
-  showStatus(`Saved ${formatTime(actualSec)} of audio. Tap to download.`, 'success', 5000);
+  showStatus(`Saved ${formatTime(actualSec)} of audio to this device.`, 'success', 5000);
   cleanupRecResources();
 }
 
 function cleanupRecResources() {
-  if (longRec.stream)    longRec.stream.getTracks().forEach(t => t.stop());
+  longRec.starting = false;
+  if (longRec.stream)    longRec.stream.getTracks().forEach(t => { try { t.stop(); } catch (e) {} });
   if (longRec.endTimer)  clearTimeout(longRec.endTimer);
   if (longRec.tickTimer) clearInterval(longRec.tickTimer);
   if (longRec.meterRAF)  cancelAnimationFrame(longRec.meterRAF);
   if (longRec.audioCtx)  { try { longRec.audioCtx.close(); } catch(e){} }
+  if (longRec.wakeLock)  { try { longRec.wakeLock.release().catch(() => {}); } catch (e) {} }
   longRec.recorder = null; longRec.stream = null;
   longRec.audioCtx = null; longRec.analyser = null;
+  longRec.wakeLock = null;
   longRec.endTimer = null; longRec.tickTimer = null; longRec.meterRAF = null;
 
   document.getElementById('audio-rec-status').classList.add('hidden');
@@ -1090,7 +1796,7 @@ function setupVolumeMeter(stream) {
 }
 
 function updateRecTimer() {
-  const elapsed = Math.floor((Date.now() - longRec.startedAt) / 1000);
+  const elapsed = Math.min(longRec.durationSec, Math.max(0, Math.floor((Date.now() - longRec.startedAt) / 1000)));
   document.getElementById('audio-rec-timer').textContent =
     `${formatTime(elapsed)} / ${formatTime(longRec.durationSec)}`;
 }
@@ -1106,11 +1812,11 @@ function renderRecordings() {
     <article class="recording-item">
       <header class="recording-meta">
         <span class="recording-name">${formatTime(r.durationSec)} clip</span>
-        <time class="recording-time">${r.createdAt}</time>
+        <time class="recording-time">${escapeHtml(r.createdAt)}</time>
       </header>
       <audio controls preload="metadata" src="${r.url}"></audio>
       <div class="recording-actions">
-        <a class="rec-action-btn" href="${r.url}" download="${r.name}">Download</a>
+        <a class="rec-action-btn" href="${r.url}" download="${escapeHtml(r.name)}">Download</a>
         <button type="button" class="rec-action-btn" onclick="shareRecordingViaWhatsApp(${r.id})">Share Note</button>
         <button type="button" class="rec-action-btn del" onclick="deleteRecording(${r.id})">Delete</button>
       </div>
@@ -1118,12 +1824,23 @@ function renderRecordings() {
   `).join('');
 }
 
-function shareRecordingViaWhatsApp(id) {
+async function shareRecordingViaWhatsApp(id) {
   const r = savedRecordings.find(x => x.id === id);
   if (!r) return;
-  const msg = encodeURIComponent(
-    `🎙️ I have a SafeHer audio recording from ${r.createdAt} (${formatTime(r.durationSec)} long).\nI'll share the file with you separately.`
-  );
+  const noteText = `🎙️ SafeHer audio recording from ${r.createdAt} (${formatTime(r.durationSec)} long).`;
+  if (r.blob && typeof File === 'function' && navigator.share && navigator.canShare) {
+    try {
+      const file = new File([r.blob], r.name, { type: r.blob.type || 'audio/webm' });
+      if (navigator.canShare({ files: [file] })) {
+        await navigator.share({ title: 'SafeHer Audio Evidence', text: noteText, files: [file] });
+        showStatus('Shared audio recording.', 'success', 4000);
+        return;
+      }
+    } catch (e) {
+      if (e && e.name === 'AbortError') return;
+    }
+  }
+  const msg = encodeURIComponent(noteText + '\nI\'ll share the file with you separately.');
   window.open(`https://wa.me/?text=${msg}`, '_blank');
   showStatus('Tip: download the recording and attach it manually in WhatsApp.', 'info', 6000);
 }
@@ -1132,8 +1849,9 @@ function deleteRecording(id) {
   const idx = savedRecordings.findIndex(x => x.id === id);
   if (idx === -1) return;
   if (!confirm('Delete this recording? This cannot be undone.')) return;
-  URL.revokeObjectURL(savedRecordings[idx].url);
+  try { URL.revokeObjectURL(savedRecordings[idx].url); } catch (e) {}
   savedRecordings.splice(idx, 1);
+  SafeHerEvidence.deleteAudio(id);
   renderRecordings();
   showStatus('Recording deleted.', 'info');
 }
@@ -1142,14 +1860,21 @@ function deleteRecording(id) {
 /* ═══════════════════════════════════════════════════════════════
    [INCIDENTS] Log + Printable Report
 ═══════════════════════════════════════════════════════════════ */
-function getIncidents()    { return JSON.parse(localStorage.getItem('safeher_incidents') || '[]'); }
-function saveIncidents(l)  { localStorage.setItem('safeher_incidents', JSON.stringify(l)); }
+function getIncidents() {
+  try {
+    const raw = JSON.parse(localStorage.getItem('safeher_incidents') || '[]');
+    return Array.isArray(raw) ? raw.filter(Boolean) : [];
+  } catch (e) { return []; }
+}
+function saveIncidents(l) { try { localStorage.setItem('safeher_incidents', JSON.stringify(l)); } catch (e) {} }
 
 function logIncident(lat, lng, notes = '') {
   const incidents = getIncidents();
   const now = new Date();
+  const id = Date.now();
   const incident = {
-    id: Date.now(),
+    id,
+    isoTime: now.toISOString(),
     date: now.toLocaleDateString('en-IN', { day:'2-digit', month:'short', year:'numeric' }),
     time: now.toLocaleTimeString('en-IN', { hour:'2-digit', minute:'2-digit', second:'2-digit' }),
     lat: lat || 'Unavailable',
@@ -1161,6 +1886,7 @@ function logIncident(lat, lng, notes = '') {
   if (incidents.length > 30) incidents.pop();
   saveIncidents(incidents);
   renderIncidents();
+  return id;
 }
 
 function renderIncidents() {
@@ -1175,18 +1901,18 @@ function renderIncidents() {
     <div class="incident-item">
       <div class="incident-header">
         <span class="incident-number">INCIDENT #${incidents.length - index}</span>
-        <span class="incident-datetime">${inc.date} · ${inc.time}</span>
+        <span class="incident-datetime">${escapeHtml(inc.date)} · ${escapeHtml(inc.time)}</span>
       </div>
       ${inc.mapsLink
-        ? `<a href="${inc.mapsLink}" target="_blank" class="incident-location">${inc.lat}, ${inc.lng} ↗</a>`
+        ? `<a href="${escapeHtml(inc.mapsLink)}" target="_blank" rel="noopener" class="incident-location">${escapeHtml(inc.lat)}, ${escapeHtml(inc.lng)} ↗</a>`
         : `<span class="incident-notes">Location unavailable</span>`}
-      <span class="incident-notes">${inc.notes}</span>
+      <span class="incident-notes">${escapeHtml(inc.notes || '')}</span>
     </div>`).join('');
 }
 
 function clearIncidents() {
   if (!confirm('Are you sure you want to delete all incident records? This cannot be undone.')) return;
-  localStorage.removeItem('safeher_incidents');
+  try { localStorage.removeItem('safeher_incidents'); } catch (e) {}
   renderIncidents();
   showStatus('All incident records cleared.', 'info');
 }
@@ -1194,8 +1920,10 @@ function clearIncidents() {
 function generateReport() {
   const incidents = getIncidents();
   if (incidents.length === 0) { showStatus('No incidents to report yet.', '', 4000); return; }
-  const userName  = getPrimaryContact()?.name  || 'User';
-  const userPhone = getPrimaryContact()?.phone || 'Not set';
+  const contacts = getContacts();
+  const primary = getPrimaryContact();
+  const primaryName = primary ? primary.name : 'Not set';
+  const primaryPhone = primary ? (primary.phone.length === 10 ? primary.phone : '+' + primary.phone) : 'Not set';
   const reportDate = new Date().toLocaleDateString('en-IN', { day:'2-digit', month:'long', year:'numeric' });
   const reportTime = new Date().toLocaleTimeString('en-IN');
 
@@ -1206,7 +1934,7 @@ function generateReport() {
     .report-header{border-bottom:3px solid #c00;padding-bottom:20px;margin-bottom:28px}
     .report-title{font-size:28px;font-weight:900;color:#c00;letter-spacing:2px}
     .report-sub{font-size:13px;color:#555;margin-top:4px}
-    .report-meta{display:flex;gap:40px;margin-bottom:28px;flex-wrap:wrap}
+    .report-meta{display:flex;gap:32px;margin-bottom:28px;flex-wrap:wrap}
     .meta-item label{font-size:11px;color:#888;text-transform:uppercase;letter-spacing:1px;display:block}
     .meta-item span{font-size:14px;font-weight:600}
     .section-title{font-size:16px;font-weight:700;color:#c00;border-bottom:1px solid #eee;padding-bottom:6px;margin-bottom:14px;text-transform:uppercase;letter-spacing:1px}
@@ -1224,20 +1952,21 @@ function generateReport() {
       <div class="report-sub">Women Safety Application — Auto-generated Report</div>
     </div>
     <div class="report-meta">
-      <div class="meta-item"><label>Report Date</label><span>${reportDate}</span></div>
-      <div class="meta-item"><label>Report Time</label><span>${reportTime}</span></div>
-      <div class="meta-item"><label>Contact Name</label><span>${escapeHtml(userName)}</span></div>
-      <div class="meta-item"><label>Contact Phone</label><span>+${escapeHtml(userPhone)}</span></div>
+      <div class="meta-item"><label>Report Date</label><span>${escapeHtml(reportDate)}</span></div>
+      <div class="meta-item"><label>Report Time</label><span>${escapeHtml(reportTime)}</span></div>
+      <div class="meta-item"><label>Primary Emergency Contact</label><span>${escapeHtml(primaryName)}</span></div>
+      <div class="meta-item"><label>Emergency Contact Phone</label><span>${escapeHtml(primaryPhone)}</span></div>
       <div class="meta-item"><label>Total Incidents</label><span>${incidents.length}</span></div>
     </div>
+    ${contacts.length > 1 ? `<div class="section-title">All Saved Emergency Contacts</div><div class="incident-block"><div class="inc-detail">${contacts.map(c => `<strong>${escapeHtml(c.name)}${c.isPrimary ? ' (Primary)' : ''}:</strong> ${escapeHtml(c.phone.length === 10 ? c.phone : '+' + c.phone)}`).join('<br/>')}</div></div>` : ''}
     <div class="section-title">Incident Records</div>
     ${incidents.map((inc, i) => `
       <div class="incident-block">
         <div class="inc-number">INCIDENT #${incidents.length - i}</div>
         <div class="inc-detail">
-          <strong>Date:</strong> ${inc.date} &nbsp;&nbsp; <strong>Time:</strong> ${inc.time}<br/>
-          <strong>Location:</strong> ${inc.lat !== 'Unavailable' ? `Lat ${inc.lat}, Long ${inc.lng}` : 'Location was unavailable at time of incident'}<br/>
-          ${inc.mapsLink ? `<strong>Maps Link:</strong> <a href="${inc.mapsLink}" class="maps-link">${inc.mapsLink}</a><br/>` : ''}
+          <strong>Date:</strong> ${escapeHtml(inc.date)} &nbsp;&nbsp; <strong>Time:</strong> ${escapeHtml(inc.time)}<br/>
+          <strong>Location:</strong> ${inc.lat !== 'Unavailable' ? `Lat ${escapeHtml(inc.lat)}, Long ${escapeHtml(inc.lng)}` : 'Location was unavailable at time of incident'}<br/>
+          ${inc.mapsLink ? `<strong>Maps Link:</strong> <a href="${escapeHtml(inc.mapsLink)}" class="maps-link">${escapeHtml(inc.mapsLink)}</a><br/>` : ''}
           <strong>Notes:</strong> ${escapeHtml(inc.notes || 'SOS triggered')}
         </div>
       </div>`).join('')}
@@ -1245,14 +1974,51 @@ function generateReport() {
       <strong>Disclaimer:</strong> This report was automatically generated by the SafeHer Women Safety Application. All incident data was recorded at the time of the SOS trigger using GPS coordinates from the device. This report can be used as supporting evidence. Please contact your local police station for formal complaint registration.
       Emergency helpline: <strong>112</strong> (Police) | <strong>181</strong> (Women Helpline)
     </div>
-    <div class="footer">Generated by SafeHer App · ${reportDate} ${reportTime} · For official use as supporting evidence</div>
+    <div class="footer">Generated by SafeHer App · ${escapeHtml(reportDate)} ${escapeHtml(reportTime)} · For official use as supporting evidence</div>
   </body></html>`;
 
-  const win = window.open('', '_blank');
-  win.document.write(reportHTML);
-  win.document.close();
-  setTimeout(() => win.print(), 800);
-  showStatus('Report opened! Use Ctrl+P or the print dialog to save as PDF.', 'success', 6000);
+  /* Try new tab first; if popup-blocked (common on mobile/PWA), print via hidden iframe or download file */
+  let win = null;
+  try { win = window.open('', '_blank'); } catch (e) { win = null; }
+  if (win && win.document) {
+    try {
+      win.document.open();
+      win.document.write(reportHTML);
+      win.document.close();
+      setTimeout(() => { try { win.focus(); win.print(); } catch (e) {} }, 600);
+      showStatus('Report opened! Use Print / Save as PDF.', 'success', 6000);
+      return;
+    } catch (e) {}
+  }
+
+  try {
+    const iframe = document.createElement('iframe');
+    iframe.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;visibility:hidden';
+    iframe.srcdoc = reportHTML;
+    document.body.appendChild(iframe);
+    iframe.onload = () => {
+      setTimeout(() => {
+        try { iframe.contentWindow.focus(); iframe.contentWindow.print(); } catch (e) { downloadReportFallback(reportHTML); }
+        setTimeout(() => iframe.remove(), 5000);
+      }, 300);
+    };
+    showStatus('Opening print dialog for your report…', 'success', 6000);
+  } catch (e) {
+    downloadReportFallback(reportHTML);
+  }
+}
+
+function downloadReportFallback(reportHTML) {
+  const blob = new Blob([reportHTML], { type: 'text/html;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `safeher-incident-report-${new Date().toISOString().slice(0, 10)}.html`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+  showStatus('Incident report downloaded as an HTML file.', 'success', 6000);
 }
 
 
@@ -1313,11 +2079,25 @@ function initTranslatorIfNeeded() {
   srcSel.value = 'hi-IN'; // default: they speak Hindi
   tgtSel.value = 'en';    // default: I read English
 
-  // If mid-session the user changes the source language, restart the engine
+  // If mid-session the user changes the source language, restart the engine cleanly ONCE
   srcSel.addEventListener('change', () => {
     if (translator.wantToListen) {
-      stopTranslatorListening(/*temporarily=*/true);
-      setTimeout(() => startTranslatorListening(), 350);
+      clearTimeout(translator.restartTimer);
+      const oldRec = translator.recognition;
+      translator.recognition = null;
+      translator.isListening = false;
+      if (oldRec) {
+        oldRec.onend = null;
+        oldRec.onerror = null;
+        try { oldRec.stop(); } catch (e) {}
+      }
+      translator.restartTimer = setTimeout(() => {
+        if (translator.wantToListen) startTranslatorListening();
+      }, 280);
+    }
+    if (translator.finalText && translator.mode === 'online') {
+      translator.lastTranslated = '';
+      scheduleTranslation();
     }
     // Offline mode: re-detect engines + refresh quick phrases for the new language
     if (translator.mode === 'offline') {
@@ -1326,10 +2106,15 @@ function initTranslatorIfNeeded() {
     }
   });
 
-  // Target language change also matters for the Chrome Translator API pair
+  // Target language change re-translates online text and updates offline engine checks
   tgtSel.addEventListener('change', () => {
+    if (translator.finalText && translator.mode === 'online') {
+      translator.lastTranslated = '';
+      scheduleTranslation();
+    }
     if (translator.mode === 'offline') {
       detectOfflineEngines();
+      if (document.getElementById('offline-input-text')?.value.trim()) runOfflineTranslation();
     }
   });
 }
@@ -1367,7 +2152,7 @@ function toggleTranslatorListening() {
 
 function startTranslatorListening() {
   // Pre-flight environment checks — catches issues that cause spurious "network" errors
-  if (!window.isSecureContext && location.protocol !== 'http:') {
+  if (!window.isSecureContext) {
     setTranslatorState('error', 'This page must be served over HTTPS.');
     showStatus('Speech recognition requires HTTPS or localhost.', '', 6000);
     return;
@@ -1523,6 +2308,8 @@ function startTranslatorListening() {
 
 
 function stopTranslatorListening(temporarily = false) {
+  clearTimeout(translator.restartTimer);
+  translator.restartTimer = null;
   // If a temporary stop (e.g. user changed source language), keep wantToListen
   // so the engine restarts in onend. Otherwise clear it for good.
   if (!temporarily) translator.wantToListen = false;
@@ -1531,6 +2318,7 @@ function stopTranslatorListening(temporarily = false) {
     try { translator.recognition.stop(); } catch (e) { /* ignore */ }
   }
   if (!temporarily) {
+    translator.isListening = false;
     setListenButton(false);
     setTranslatorState('idle', 'Idle — tap mic to begin');
   }
@@ -1563,47 +2351,166 @@ function scheduleTranslation() {
   translator.translateTimer = setTimeout(runTranslation, 600);
 }
 
+function splitTranslationChunks(text, maxLen = 420) {
+  const clean = String(text || '').replace(/\s+/g, ' ').trim();
+  if (!clean) return [];
+  if (clean.length <= maxLen) return [clean];
+  const sentences = clean.split(/(?<=[.!?।])\s+/);
+  const chunks = [];
+  let cur = '';
+  for (const part of sentences) {
+    if (part.length > maxLen) {
+      if (cur) { chunks.push(cur); cur = ''; }
+      const words = part.split(' ');
+      let piece = '';
+      for (const w of words) {
+        if ((piece + ' ' + w).trim().length > maxLen) {
+          if (piece) chunks.push(piece);
+          piece = w.length > maxLen ? w.slice(0, maxLen) : w;
+        } else {
+          piece = (piece + ' ' + w).trim();
+        }
+      }
+      if (piece) chunks.push(piece);
+    } else if ((cur + ' ' + part).trim().length > maxLen) {
+      if (cur) chunks.push(cur);
+      cur = part;
+    } else {
+      cur = (cur + ' ' + part).trim();
+    }
+  }
+  if (cur) chunks.push(cur);
+  return chunks;
+}
+
+const MYMEMORY_BAD_RE = /MYMEMORY WARNING|QUERY LENGTH LIMIT|INVALID LANGUAGE PAIR|PLEASE SELECT TWO DISTINCT/i;
+
+async function fetchMyMemoryChunk(chunk, sourceCode, targetCode, signal) {
+  const cacheKey = `${sourceCode}|${targetCode}|${chunk}`;
+  if (translator.chunkCache.has(cacheKey)) return translator.chunkCache.get(cacheKey);
+  const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(chunk)}&langpair=${sourceCode}|${targetCode}`;
+  const res = await fetch(url, { signal });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const data = await res.json();
+  const status = Number(data && data.responseStatus);
+  const translated = data && data.responseData && typeof data.responseData.translatedText === 'string'
+    ? data.responseData.translatedText.trim() : '';
+  if (!translated || (status && status !== 200) || MYMEMORY_BAD_RE.test(translated)) {
+    throw new Error((data && data.responseDetails) || 'Translation service limit reached');
+  }
+  if (translator.chunkCache.size > 200) translator.chunkCache.clear();
+  translator.chunkCache.set(cacheKey, translated);
+  return translated;
+}
+
+async function translateViaChromeAI(text, srcShort, tgtShort, progressEl) {
+  if (!('Translator' in self)) return null;
+  const pairKey = `${srcShort}->${tgtShort}`;
+  if (!translator.offline.aiTranslator || translator.offline.aiTranslatorPair !== pairKey) {
+    const avail = await self.Translator.availability({ sourceLanguage: srcShort, targetLanguage: tgtShort });
+    if (avail === 'unavailable') return null;
+    const inst = await self.Translator.create({
+      sourceLanguage: srcShort,
+      targetLanguage: tgtShort,
+      monitor(m) {
+        if (!progressEl) return;
+        m.addEventListener('downloadprogress', (e) => {
+          const pct = Math.round((e.loaded || 0) * 100);
+          window.setState?.(progressEl, 'loading', `Downloading language pack… ${pct}%`);
+        });
+      },
+    });
+    translator.offline.aiTranslator = inst;
+    translator.offline.aiTranslatorPair = pairKey;
+  }
+  return await translator.offline.aiTranslator.translate(text);
+}
+
 async function runTranslation() {
   const sourceCode = document.getElementById('src-lang').value.split('-')[0]; // 'hi-IN' → 'hi'
   const targetCode = document.getElementById('tgt-lang').value;
   const text       = translator.finalText.trim();
+  const pair       = `${sourceCode}|${targetCode}`;
   if (!text) return;
-  if (text === translator.lastTranslated) return; // dedupe
+  if (text === translator.lastTranslated && pair === translator.lastTranslatedLang) return; // dedupe
+  const transEl = document.getElementById('translator-translation');
   if (sourceCode === targetCode) {
-    document.getElementById('translator-translation').innerHTML =
-      `<span>${escapeHtml(text)}</span>`;
+    transEl.innerHTML = `<span>${escapeHtml(text)}</span>`;
+    translator.lastTranslated = text;
+    translator.lastTranslatedLang = pair;
     showSOSPopup();
     return;
   }
 
+  /* Instant exact phrasebook hit even before calling the network */
+  const pbExact = phrasebookLookup(text, sourceCode, targetCode, true);
+  if (pbExact) {
+    transEl.innerHTML = `<span>${escapeHtml(pbExact)}</span>`;
+    translator.lastTranslated = text;
+    translator.lastTranslatedLang = pair;
+    showSOSPopup();
+    playAlertChime();
+    return;
+  }
+
+  if (translator.translateAbort) { try { translator.translateAbort.abort(); } catch (e) {} }
+  const ctl = typeof AbortController === 'function' ? new AbortController() : null;
+  translator.translateAbort = ctl;
+  const gen = ++translator.translateGen;
+  const timer = setTimeout(() => ctl && ctl.abort(), 10000);
+
   setTranslatorState('translating', `Translating to ${targetCode.toUpperCase()}…`);
-  const transEl = document.getElementById('translator-translation');
 
   try {
-    // MyMemory translation — free, no API key, ~5000 chars/day per IP
-    const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(text)}&langpair=${sourceCode}|${targetCode}`;
-    const res = await fetch(url);
-    const data = await res.json();
+    const chunks = splitTranslationChunks(text, 420);
+    const out = [];
+    for (const chunk of chunks) {
+      out.push(await fetchMyMemoryChunk(chunk, sourceCode, targetCode, ctl ? ctl.signal : undefined));
+      if (gen !== translator.translateGen) return;
+    }
+    const translated = out.join(' ');
+    transEl.innerHTML = `<span>${escapeHtml(translated)}</span>`;
+    translator.lastTranslated = text;
+    translator.lastTranslatedLang = pair;
+    showSOSPopup();
+    playAlertChime();
 
-    if (data && data.responseData && data.responseData.translatedText) {
-      const translated = data.responseData.translatedText;
-      transEl.innerHTML = `<span>${escapeHtml(translated)}</span>`;
-      translator.lastTranslated = text;
-      showSOSPopup();
-      playAlertChime();
-
-      if (translator.wantToListen) {
-        setTranslatorState('listening', `Listening (${document.getElementById('src-lang').value})…`);
-      } else {
-        setTranslatorState('idle', 'Translation done');
-      }
+    if (translator.wantToListen) {
+      setTranslatorState('listening', `Listening (${document.getElementById('src-lang').value})…`);
     } else {
-      throw new Error(data?.responseDetails || 'Empty translation result');
+      setTranslatorState('idle', 'Translation done');
     }
   } catch (err) {
-    console.warn('Translation failed:', err);
-    transEl.innerHTML = `<span class="placeholder">Translation failed: ${escapeHtml(err.message || String(err))}. Check internet.</span>`;
+    if (gen !== translator.translateGen) return;
+    console.warn('Online translation failed, trying offline fallback:', err);
+    /* Automatic fallback: Chrome built-in Translator API, then fuzzy Phrasebook */
+    try {
+      const aiText = await translateViaChromeAI(text, sourceCode, targetCode, null);
+      if (gen !== translator.translateGen) return;
+      if (aiText) {
+        transEl.innerHTML = `<span>${escapeHtml(aiText)}</span>`;
+        translator.lastTranslated = text;
+        translator.lastTranslatedLang = pair;
+        showSOSPopup();
+        setTranslatorState(translator.wantToListen ? 'listening' : 'idle', 'Translated via on-device AI');
+        return;
+      }
+    } catch (e) {}
+    const pbFuzzy = phrasebookLookup(text, sourceCode, targetCode, false);
+    if (pbFuzzy) {
+      transEl.innerHTML = `<span>${escapeHtml(pbFuzzy)}</span>`;
+      translator.lastTranslated = text;
+      translator.lastTranslatedLang = pair;
+      showSOSPopup();
+      setTranslatorState(translator.wantToListen ? 'listening' : 'idle', 'Matched safety phrasebook');
+      return;
+    }
+    const msg = err && err.name === 'AbortError' ? 'Translation timed out' : (err.message || String(err));
+    transEl.innerHTML = `<span class="placeholder">Translation failed: ${escapeHtml(msg)}. Check internet or switch to Offline.</span>`;
     setTranslatorState('error', 'Translation failed — check internet');
+  } finally {
+    clearTimeout(timer);
+    if (translator.translateAbort === ctl) translator.translateAbort = null;
   }
 }
 
@@ -1612,9 +2519,12 @@ function showSOSPopup() {
 }
 
 function clearTranslator() {
+  if (translator.translateAbort) { try { translator.translateAbort.abort(); } catch (e) {} translator.translateAbort = null; }
+  translator.translateGen++;
   translator.finalText = '';
   translator.interimText = '';
   translator.lastTranslated = '';
+  translator.lastTranslatedLang = '';
   document.getElementById('translator-transcript').innerHTML =
     `<span class="placeholder">Live transcription will appear here as they speak…</span>`;
   document.getElementById('translator-translation').innerHTML =
@@ -1718,39 +2628,71 @@ function retryOnlineSpeech() {
 ═══════════════════════════════════════════════════════════════ */
 
 const PHRASEBOOK = {
-  // key = source language short code; value = [{ text, translations: {tgt: str}}]
+  // key = source language short code; value = [{ text, aliases?, translations: {tgt: str}}]
   hi: [
-    { text: 'मुझे मदद चाहिए',           translations: { en: 'I need help',                   es: 'Necesito ayuda',      fr: 'J\'ai besoin d\'aide',    de: 'Ich brauche Hilfe' }},
-    { text: 'पुलिस को बुलाओ',          translations: { en: 'Call the police',                es: 'Llama a la policía',  fr: 'Appelez la police',        de: 'Ruf die Polizei' }},
-    { text: 'कोई मेरा पीछा कर रहा है', translations: { en: 'Someone is following me',        es: 'Alguien me sigue',    fr: 'Quelqu\'un me suit',       de: 'Jemand folgt mir' }},
-    { text: 'मुझे डर लग रहा है',       translations: { en: 'I am scared',                    es: 'Tengo miedo',         fr: 'J\'ai peur',               de: 'Ich habe Angst' }},
-    { text: 'मुझे अकेला छोड़ दो',       translations: { en: 'Leave me alone',                 es: 'Déjame en paz',       fr: 'Laisse-moi tranquille',    de: 'Lass mich in Ruhe' }},
-    { text: 'यहाँ से बाहर निकालो',     translations: { en: 'Get me out of here',             es: 'Sácame de aquí',      fr: 'Sors-moi d\'ici',          de: 'Hol mich hier raus' }},
-    { text: 'मुझे डॉक्टर चाहिए',       translations: { en: 'I need a doctor',                es: 'Necesito un médico',  fr: 'J\'ai besoin d\'un médecin', de: 'Ich brauche einen Arzt' }},
-    { text: 'क्या आप मुझे बता सकते हैं कहाँ हूँ?', translations: { en: 'Can you tell me where I am?', es: '¿Puede decirme dónde estoy?', fr: 'Pouvez-vous me dire où je suis?', de: 'Können Sie mir sagen, wo ich bin?' }},
+    { text: 'मुझे मदद चाहिए',           aliases: ['मदद', 'बचाओ', 'mujhe madad chahiye', 'madad chahiye', 'bachao', 'madad karo'], translations: { en: 'I need help',                   es: 'Necesito ayuda',      fr: 'J\'ai besoin d\'aide',    de: 'Ich brauche Hilfe' }},
+    { text: 'पुलिस को बुलाओ',          aliases: ['पुलिस बुलाओ', 'police bulao', 'police ko bulao', '112'], translations: { en: 'Call the police',                es: 'Llama a la policía',  fr: 'Appelez la police',        de: 'Ruf die Polizei' }},
+    { text: 'कोई मेरा पीछा कर रहा है', aliases: ['पीछा कर रहा है', 'koi mera peecha kar raha hai', 'peecha kar raha hai', 'mera picha'], translations: { en: 'Someone is following me',        es: 'Alguien me sigue',    fr: 'Quelqu\'un me suit',       de: 'Jemand folgt mir' }},
+    { text: 'मुझे डर लग रहा है',       aliases: ['डर लग रहा है', 'mujhe dar lag raha hai', 'dar lag raha hai'], translations: { en: 'I am scared',                    es: 'Tengo miedo',         fr: 'J\'ai peur',               de: 'Ich habe Angst' }},
+    { text: 'मुझे अकेला छोड़ दो',       aliases: ['अकेला छोड़ दो', 'चले जाओ', 'छोड़ो मुझे', 'mujhe akela chhod do', 'chale jao', 'dur raho', 'chhodo mujhe'], translations: { en: 'Leave me alone',                 es: 'Déjame en paz',       fr: 'Laisse-moi tranquille',    de: 'Lass mich in Ruhe' }},
+    { text: 'यहाँ से बाहर निकालो',     aliases: ['बाहर निकालो', 'yahan se bahar nikalo', 'bahar nikalo'], translations: { en: 'Get me out of here',             es: 'Sácame de aquí',      fr: 'Sors-moi d\'ici',          de: 'Hol mich hier raus' }},
+    { text: 'मुझे डॉक्टर चाहिए',       aliases: ['डॉक्टर बुलाओ', 'अस्पताल', 'mujhe doctor chahiye', 'doctor bulao', 'hospital'], translations: { en: 'I need a doctor',                es: 'Necesito un médico',  fr: 'J\'ai besoin d\'un médecin', de: 'Ich brauche einen Arzt' }},
+    { text: 'गाड़ी रोको',               aliases: ['रोको', 'gaadi roko', 'gadi roko', 'car roko', 'auto roko', 'yahan roko'], translations: { en: 'Stop the car',                   es: 'Para el coche',       fr: 'Arrêtez la voiture',       de: 'Halt das Auto an' }},
+    { text: 'मुझे मत छुओ',             aliases: ['मत छुओ', 'haath mat lagao', 'mujhe mat chhuo', 'mat chhuo'], translations: { en: 'Do not touch me',                es: 'No me toques',        fr: 'Ne me touchez pas',        de: 'Fass mich nicht an' }},
+    { text: 'क्या आप मुझे बता सकते हैं कहाँ हूँ?', aliases: ['मैं कहाँ हूँ', 'यह कौन सी जगह है', 'main kahan hoon', 'ye kaun si jagah hai', 'kahan hoon'], translations: { en: 'Can you tell me where I am?', es: '¿Puede decirme dónde estoy?', fr: 'Pouvez-vous me dire où je suis?', de: 'Können Sie mir sagen, wo ich bin?' }},
   ],
   en: [
-    { text: 'I need help',            translations: { hi: 'मुझे मदद चाहिए',            es: 'Necesito ayuda',       fr: 'J\'ai besoin d\'aide',  de: 'Ich brauche Hilfe' }},
-    { text: 'Call the police',        translations: { hi: 'पुलिस को बुलाओ',             es: 'Llama a la policía',   fr: 'Appelez la police',      de: 'Ruf die Polizei' }},
-    { text: 'Someone is following me',translations: { hi: 'कोई मेरा पीछा कर रहा है',   es: 'Alguien me sigue',     fr: 'Quelqu\'un me suit',     de: 'Jemand folgt mir' }},
-    { text: 'I am scared',            translations: { hi: 'मुझे डर लग रहा है',          es: 'Tengo miedo',          fr: 'J\'ai peur',             de: 'Ich habe Angst' }},
-    { text: 'Leave me alone',         translations: { hi: 'मुझे अकेला छोड़ दो',          es: 'Déjame en paz',        fr: 'Laisse-moi tranquille',  de: 'Lass mich in Ruhe' }},
-    { text: 'Where am I?',            translations: { hi: 'मैं कहाँ हूँ?',               es: '¿Dónde estoy?',        fr: 'Où suis-je?',            de: 'Wo bin ich?' }},
-    { text: 'I need a doctor',        translations: { hi: 'मुझे डॉक्टर चाहिए',          es: 'Necesito un médico',   fr: 'J\'ai besoin d\'un médecin', de: 'Ich brauche einen Arzt' }},
-    { text: 'Stop the car',           translations: { hi: 'गाड़ी रोको',                  es: 'Para el coche',        fr: 'Arrêtez la voiture',     de: 'Halt das Auto an' }},
+    { text: 'I need help',            aliases: ['help', 'help me', 'please help', 'emergency'], translations: { hi: 'मुझे मदद चाहिए',            es: 'Necesito ayuda',       fr: 'J\'ai besoin d\'aide',  de: 'Ich brauche Hilfe' }},
+    { text: 'Call the police',        aliases: ['police', 'call 112', 'call 911'], translations: { hi: 'पुलिस को बुलाओ',             es: 'Llama a la policía',   fr: 'Appelez la police',      de: 'Ruf die Polizei' }},
+    { text: 'Someone is following me',aliases: ['following me', 'he is following me', 'stop following me'], translations: { hi: 'कोई मेरा पीछा कर रहा है',   es: 'Alguien me sigue',     fr: 'Quelqu\'un me suit',     de: 'Jemand folgt mir' }},
+    { text: 'I am scared',            aliases: ['scared', 'i feel unsafe', 'not safe'], translations: { hi: 'मुझे डर लग रहा है',          es: 'Tengo miedo',          fr: 'J\'ai peur',             de: 'Ich habe Angst' }},
+    { text: 'Leave me alone',         aliases: ['go away', 'stay away', 'back off'], translations: { hi: 'मुझे अकेला छोड़ दो',          es: 'Déjame en paz',        fr: 'Laisse-moi tranquille',  de: 'Lass mich in Ruhe' }},
+    { text: 'Do not touch me',        aliases: ['don t touch me', 'dont touch me', 'stop touching me'], translations: { hi: 'मुझे मत छुओ',                 es: 'No me toques',         fr: 'Ne me touchez pas',      de: 'Fass mich nicht an' }},
+    { text: 'Where am I?',            aliases: ['where am i', 'what place is this'], translations: { hi: 'मैं कहाँ हूँ?',               es: '¿Dónde estoy?',        fr: 'Où suis-je?',            de: 'Wo bin ich?' }},
+    { text: 'I need a doctor',        aliases: ['call an ambulance', 'ambulance', 'hospital'], translations: { hi: 'मुझे डॉक्टर चाहिए',          es: 'Necesito un médico',   fr: 'J\'ai besoin d\'un médecin', de: 'Ich brauche einen Arzt' }},
+    { text: 'Stop the car',           aliases: ['stop here', 'let me out', 'stop the cab', 'stop the auto'], translations: { hi: 'गाड़ी रोको',                  es: 'Para el coche',        fr: 'Arrêtez la voiture',     de: 'Halt das Auto an' }},
   ],
 };
 
-function phrasebookLookup(text, srcShort, tgtShort) {
-  const bucket = PHRASEBOOK[srcShort];
-  if (!bucket) return null;
-  const norm = text.trim().toLowerCase();
-  for (const entry of bucket) {
-    if (entry.text.trim().toLowerCase() === norm && entry.translations[tgtShort]) {
-      return entry.translations[tgtShort];
+function normPhrase(s) {
+  return String(s || '')
+    .toLowerCase()
+    .replace(/[?!.,।'"()\-:;\/]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function phrasebookLookup(text, srcShort, tgtShort, exactOnly = false) {
+  const norm = normPhrase(text);
+  if (!norm) return null;
+  const buckets = PHRASEBOOK[srcShort] ? [PHRASEBOOK[srcShort]] : Object.values(PHRASEBOOK);
+
+  /* Pass 1: exact normalized match on phrase or aliases */
+  for (const bucket of buckets) {
+    for (const entry of bucket) {
+      const out = entry.translations[tgtShort];
+      if (!out) continue;
+      const candidates = [entry.text].concat(entry.aliases || []);
+      if (candidates.some(c => normPhrase(c) === norm)) return out;
     }
   }
-  return null;
+  if (exactOnly) return null;
+
+  /* Pass 2: multi-phrase / substring match (handles longer spoken or typed sentences) */
+  const matched = [];
+  for (const bucket of buckets) {
+    for (const entry of bucket) {
+      const out = entry.translations[tgtShort];
+      if (!out) continue;
+      const candidates = [entry.text].concat(entry.aliases || []);
+      const hit = candidates.some(c => {
+        const nc = normPhrase(c);
+        return nc.length >= 4 && (norm.includes(nc) || (norm.length >= 6 && nc.includes(norm)));
+      });
+      if (hit && matched.indexOf(out) === -1) matched.push(out);
+    }
+  }
+  return matched.length ? matched.join(' · ') : null;
 }
 
 function renderQuickPhrases() {
@@ -1816,17 +2758,31 @@ async function detectOfflineEngines() {
     setEngineChip('engine-chip-ai', 'off');
   }
 
-  // Vosk: check if already loaded
-  setEngineChip('engine-chip-voice', translator.offline.voskReady ? 'on' : 'off');
+  // Vosk: ready only when the loaded model matches the currently selected source language
+  const srcShort = getSourceShort();
+  const readyForLang = translator.offline.voskReady && translator.offline.voskLoadedLang === srcShort;
+  setEngineChip('engine-chip-voice', readyForLang ? 'on' : 'off');
+  const dlBtn = document.getElementById('voice-download-btn');
+  if (dlBtn && !dlBtn.disabled) {
+    const meta = VOSK_MODELS[srcShort];
+    if (meta && meta.url && 'caches' in window) {
+      caches.open(VOSK_CACHE).then(c => c.match(meta.url)).then(hit => {
+        if (hit && !dlBtn.disabled) dlBtn.textContent = 'Load cached voice model';
+        else if (!dlBtn.disabled) dlBtn.textContent = `Download voice model (~${meta.size} MB)`;
+      }).catch(() => {});
+    } else if (meta && !meta.url) {
+      dlBtn.textContent = 'Load model from file';
+    }
+  }
 }
 
 
 /* ═══════════════════════════════════════════════════════════════
    [TRANSLATOR · OFFLINE — TRANSLATION]
    Tries in order:
-     1. Exact phrasebook match (instant, free)
+     1. Phrasebook match (instant, fuzzy + Hinglish-aware)
      2. Chrome window.Translator (offline, unlimited, Chrome 138+)
-     3. Fallback: MyMemory if device is actually online
+     3. Fallback: MyMemory if device is actually online (chunked + validated)
      4. Else: graceful error
 ═══════════════════════════════════════════════════════════════ */
 
@@ -1837,6 +2793,7 @@ async function runOfflineTranslation() {
     return;
   }
 
+  const gen = ++translator.offlineTranslateGen;
   const srcShort = getSourceShort();
   const tgtShort = getTargetShort();
 
@@ -1857,10 +2814,10 @@ async function runOfflineTranslation() {
     return;
   }
 
-  // Tier 1: phrasebook
-  const pb = phrasebookLookup(input, srcShort, tgtShort);
-  if (pb) {
-    transEl.innerHTML = `<span>${escapeHtml(pb)}</span>`;
+  // Tier 1: exact phrasebook match
+  const pbExact = phrasebookLookup(input, srcShort, tgtShort, true);
+  if (pbExact) {
+    transEl.innerHTML = `<span>${escapeHtml(pbExact)}</span>`;
     engineBadge.textContent = '· phrasebook';
     showOfflineSOSPopup();
     playAlertChime();
@@ -1869,27 +2826,9 @@ async function runOfflineTranslation() {
 
   // Tier 2: Chrome built-in Translator API
   try {
-    if ('Translator' in self) {
-      const pairKey = `${srcShort}->${tgtShort}`;
-      if (!translator.offline.aiTranslator || translator.offline.aiTranslatorPair !== pairKey) {
-        // (re)build for this language pair
-        const avail = await self.Translator.availability({ sourceLanguage: srcShort, targetLanguage: tgtShort });
-        if (avail === 'unavailable') throw new Error('pair-unavailable');
-
-        const inst = await self.Translator.create({
-          sourceLanguage: srcShort,
-          targetLanguage: tgtShort,
-          monitor(m) {
-            m.addEventListener('downloadprogress', (e) => {
-              const pct = Math.round((e.loaded || 0) * 100);
-              window.setState?.(transEl, 'loading', `Downloading language pack… ${pct}%`);
-            });
-          },
-        });
-        translator.offline.aiTranslator = inst;
-        translator.offline.aiTranslatorPair = pairKey;
-      }
-      const translated = await translator.offline.aiTranslator.translate(input);
+    const translated = await translateViaChromeAI(input, srcShort, tgtShort, transEl);
+    if (gen !== translator.offlineTranslateGen) return;
+    if (translated) {
       transEl.innerHTML = `<span>${escapeHtml(translated)}</span>`;
       engineBadge.textContent = '· Chrome AI (offline)';
       showOfflineSOSPopup();
@@ -1898,31 +2837,54 @@ async function runOfflineTranslation() {
     }
   } catch (err) {
     console.warn('Chrome Translator failed:', err);
-    // fall through
   }
 
-  // Tier 3: MyMemory fallback if actually online
+  // Tier 3: fuzzy / partial phrasebook match before hitting network
+  const pbFuzzy = phrasebookLookup(input, srcShort, tgtShort, false);
+  if (pbFuzzy && navigator.onLine === false) {
+    transEl.innerHTML = `<span>${escapeHtml(pbFuzzy)}</span>`;
+    engineBadge.textContent = '· phrasebook';
+    showOfflineSOSPopup();
+    playAlertChime();
+    return;
+  }
+
+  // Tier 4: MyMemory fallback if device is actually online
   if (navigator.onLine) {
+    const ctl = typeof AbortController === 'function' ? new AbortController() : null;
+    const t = setTimeout(() => ctl && ctl.abort(), 10000);
     try {
-      const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(input)}&langpair=${srcShort}|${tgtShort}`;
-      const res = await fetch(url);
-      const data = await res.json();
-      if (data?.responseData?.translatedText) {
-        transEl.innerHTML = `<span>${escapeHtml(data.responseData.translatedText)}</span>`;
-        engineBadge.textContent = '· MyMemory (network)';
-        showOfflineSOSPopup();
-        playAlertChime();
-        return;
+      const chunks = splitTranslationChunks(input, 420);
+      const out = [];
+      for (const chunk of chunks) {
+        out.push(await fetchMyMemoryChunk(chunk, srcShort, tgtShort, ctl ? ctl.signal : undefined));
+        if (gen !== translator.offlineTranslateGen) return;
       }
+      transEl.innerHTML = `<span>${escapeHtml(out.join(' '))}</span>`;
+      engineBadge.textContent = '· MyMemory (network)';
+      showOfflineSOSPopup();
+      playAlertChime();
+      return;
     } catch (e) {
       console.warn('MyMemory fallback failed:', e);
+    } finally {
+      clearTimeout(t);
     }
   }
 
-  // Tier 4: nothing worked
+  if (gen !== translator.offlineTranslateGen) return;
+  if (pbFuzzy) {
+    transEl.innerHTML = `<span>${escapeHtml(pbFuzzy)}</span>`;
+    engineBadge.textContent = '· phrasebook';
+    showOfflineSOSPopup();
+    playAlertChime();
+    return;
+  }
+
+  // Tier 5: nothing worked
   transEl.innerHTML =
-    `<span class="placeholder">No offline engine available for ${srcShort}→${tgtShort}. ` +
-    `Use Chrome 138+ for built-in offline translation, or connect to the internet.</span>`;
+    `<span class="placeholder">No offline engine available for ${escapeHtml(srcShort)}→${escapeHtml(tgtShort)}. ` +
+    `Use a quick safety phrase above, Chrome 138+ offline translation, or connect to the internet.</span>`;
 }
 
 function showOfflineSOSPopup() {
@@ -2045,18 +3007,21 @@ async function _loadVoskModel(srcShort, sourceUrl, sizeHint, fromFile) {
   fill.style.width = '2%';
   pctEl.textContent = '2%';
 
-  // 1) Load the vosk-browser library (≈100 KB, separate from the model)
+  // 1) Load the vosk-browser library (≈100 KB, cached in Cache API so it works offline after first load)
+  const VOSK_LIB_URL = 'https://cdn.jsdelivr.net/npm/vosk-browser@0.0.8/dist/vosk.js';
   try {
     if (typeof Vosk === 'undefined') {
       textEl.textContent = 'Loading speech engine…';
-      await loadScript('https://cdn.jsdelivr.net/npm/vosk-browser@0.0.8/dist/vosk.js');
+      await loadCachedScript(VOSK_LIB_URL);
     }
   } catch (err) {
-    return _voskFail(textEl, btn, fill, 'Engine library blocked. Check your connection and retry.');
+    if (fromFile && sourceUrl.startsWith('blob:')) { try { URL.revokeObjectURL(sourceUrl); } catch (e) {} }
+    return _voskFail(textEl, btn, fill, 'Engine library blocked or offline before first setup. Connect once and retry.');
   }
 
   // 2) Get the model archive
   let blobUrl = sourceUrl;
+  let shouldRevoke = fromFile && sourceUrl.startsWith('blob:');
   try {
     if (fromFile) {
       // User-picked file → already a blob: URL, nothing to fetch.
@@ -2064,7 +3029,7 @@ async function _loadVoskModel(srcShort, sourceUrl, sizeHint, fromFile) {
       fill.style.width = '60%';
       pctEl.textContent = '60%';
     } else {
-      // Try Cache API first (instant on revisit).
+      // Try Cache API first (instant on revisit, works 100% offline).
       const cache = ('caches' in window) ? await caches.open(VOSK_CACHE) : null;
       let resp   = cache ? await cache.match(sourceUrl) : null;
 
@@ -2074,6 +3039,7 @@ async function _loadVoskModel(srcShort, sourceUrl, sizeHint, fromFile) {
         pctEl.textContent = '70%';
         const blob = await resp.blob();
         blobUrl    = URL.createObjectURL(blob);
+        shouldRevoke = true;
       } else {
         textEl.textContent = 'Downloading model…';
         resp = await fetch(sourceUrl, { mode: 'cors' });
@@ -2094,23 +3060,23 @@ async function _loadVoskModel(srcShort, sourceUrl, sizeHint, fromFile) {
             fill.style.width = `${pct}%`;
             pctEl.textContent = `${pct}% · ${(received / 1048576).toFixed(1)} MB`;
           } else {
-            // No content-length header → show MB only.
             pctEl.textContent = `${(received / 1048576).toFixed(1)} MB`;
           }
         }
 
         const blob = new Blob(chunks, { type: 'application/octet-stream' });
         if (cache) {
-          // Re-wrap so Cache API stores it cleanly.
           await cache.put(sourceUrl, new Response(blob.slice(), {
             headers: { 'Content-Type': 'application/octet-stream' }
           }));
         }
         blobUrl = URL.createObjectURL(blob);
+        shouldRevoke = true;
       }
     }
   } catch (err) {
     console.error('[Vosk] model fetch failed:', err);
+    if (shouldRevoke) { try { URL.revokeObjectURL(blobUrl); } catch (e) {} }
     return _voskFail(
       textEl, btn, fill,
       `Download blocked (${err.message}). Tap "Load model from file" and pick the .tar.gz manually.`
@@ -2123,6 +3089,9 @@ async function _loadVoskModel(srcShort, sourceUrl, sizeHint, fromFile) {
     fill.style.width = '97%';
     pctEl.textContent = '97%';
 
+    if (translator.offline.voskModel && typeof translator.offline.voskModel.terminate === 'function') {
+      try { translator.offline.voskModel.terminate(); } catch (e) {}
+    }
     const model = await Vosk.createModel(blobUrl);
 
     translator.offline.voskModel      = model;
@@ -2132,12 +3101,16 @@ async function _loadVoskModel(srcShort, sourceUrl, sizeHint, fromFile) {
     fill.style.width = '100%';
     pctEl.textContent = '100%';
     textEl.textContent = 'Voice model ready!';
+    btn.disabled = false;
+    btn.textContent = 'Voice model ready';
     setEngineChip('engine-chip-voice', 'on');
     showStatus('Offline voice ready. Tap Voice to start.', 'success', 5000);
     setTimeout(() => document.getElementById('offline-voice-setup').classList.add('hidden'), 1200);
   } catch (err) {
     console.error('[Vosk] model unpack failed:', err);
     _voskFail(textEl, btn, fill, `Could not unpack model: ${err.message || err}`);
+  } finally {
+    if (shouldRevoke) { try { URL.revokeObjectURL(blobUrl); } catch (e) {} }
   }
 }
 
@@ -2147,6 +3120,27 @@ function _voskFail(textEl, btn, fill, msg) {
   btn.disabled = false;
   btn.textContent = 'Retry download (~40 MB)';
   showStatus(msg, '', 7000);
+}
+
+async function loadCachedScript(url) {
+  if (typeof Vosk !== 'undefined') return;
+  try {
+    const cache = ('caches' in window) ? await caches.open(VOSK_CACHE) : null;
+    let resp = cache ? await cache.match(url) : null;
+    if (!resp && navigator.onLine !== false) {
+      const fetched = await fetch(url, { mode: 'cors' });
+      if (fetched.ok) {
+        if (cache) await cache.put(url, fetched.clone());
+        resp = fetched;
+      }
+    }
+    if (resp) {
+      const code = await resp.text();
+      const blobUrl = URL.createObjectURL(new Blob([code], { type: 'application/javascript' }));
+      try { await loadScript(blobUrl); return; } finally { URL.revokeObjectURL(blobUrl); }
+    }
+  } catch (e) {}
+  await loadScript(url);
 }
 
 function loadScript(url) {
@@ -2168,13 +3162,14 @@ async function startOfflineVoice() {
 
   // If the user changed source language since the model was loaded, rebuild
   if (translator.offline.voskLoadedLang !== getSourceShort()) {
-    showStatus('Language changed — redownload the offline voice model for the new language.', '', 6000);
+    showStatus('Language changed — load the offline voice model for the new language.', '', 6000);
     translator.offline.voskReady = false;
     setEngineChip('engine-chip-voice', 'off');
     document.getElementById('offline-voice-setup').classList.remove('hidden');
     const btn = document.getElementById('voice-download-btn');
     btn.disabled = false;
     btn.textContent = 'Download voice model (~40 MB)';
+    detectOfflineEngines();
     return;
   }
 
@@ -2184,10 +3179,26 @@ async function startOfflineVoice() {
   pill.className = 'translator-state-pill listening';
   pillTxt.textContent = 'Listening offline — speak now';
 
+  let stream = null, ac = null, recognizer = null, processor = null, silentGain = null;
   try {
-    // Create a KaldiRecognizer at 16 kHz (Vosk small-model standard)
+    // Mic access — request mono 16 kHz where possible
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        echoCancellation: true,
+        noiseSuppression: true,
+        channelCount: 1,
+        sampleRate: 16000,
+      },
+      video: false,
+    });
+
+    ac = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 16000 });
+    if (ac.state === 'suspended') await ac.resume();
+    const actualRate = ac.sampleRate || 16000;
+
+    // Match KaldiRecognizer to the actual hardware AudioContext sample rate (prevents garbled audio on 44.1/48kHz devices)
     const model = translator.offline.voskModel;
-    const recognizer = new model.KaldiRecognizer(16000);
+    recognizer = new model.KaldiRecognizer(actualRate);
     recognizer.setWords(true);
 
     recognizer.on('result', (msg) => {
@@ -2195,7 +3206,6 @@ async function startOfflineVoice() {
       if (text && text.trim()) {
         const inputEl = document.getElementById('offline-input-text');
         inputEl.value = (inputEl.value + ' ' + text).trim();
-        // Auto-translate on each finalized chunk
         runOfflineTranslation();
       }
     });
@@ -2207,49 +3217,39 @@ async function startOfflineVoice() {
       }
     });
 
-    // Mic access — request mono 16 kHz where possible
-    const stream = await navigator.mediaDevices.getUserMedia({
-      audio: {
-        echoCancellation: true,
-        noiseSuppression: true,
-        channelCount: 1,
-        sampleRate: 16000,
-      },
-      video: false,
-    });
-
-    const audioCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 16000 });
-    const source   = audioCtx.createMediaStreamSource(stream);
-
-    // vosk-browser ships its own AudioWorklet processor: registerPort + AudioWorkletNode
-    // But we can use the simpler ScriptProcessorNode for broad compat — it's deprecated
-    // but still works, and we're in a short-running foreground session.
+    const source = ac.createMediaStreamSource(stream);
     const bufferSize = 4096;
-    const processor  = audioCtx.createScriptProcessor(bufferSize, 1, 1);
+    processor = ac.createScriptProcessor(bufferSize, 1, 1);
+    silentGain = ac.createGain();
+    silentGain.gain.value = 0;
 
     processor.onaudioprocess = (e) => {
       try {
         recognizer.acceptWaveform(e.inputBuffer);
       } catch (err) {
-        // vosk-browser may occasionally throw on edge buffers — ignore and keep going
         console.debug('acceptWaveform skip:', err?.message);
       }
     };
 
     source.connect(processor);
-    processor.connect(audioCtx.destination);
+    processor.connect(silentGain);
+    silentGain.connect(ac.destination);
 
     translator.offline.voskRecognizer = recognizer;
-    translator.offline.voskAudioCtx   = audioCtx;
+    translator.offline.voskAudioCtx   = ac;
     translator.offline.voskStream     = stream;
     translator.offline.voskNode       = processor;
     translator.offline.voskListening  = true;
 
-    // Flip the Voice button to "Stop"
     const voiceBtn = document.getElementById('offline-voice-btn');
     voiceBtn.classList.add('listening');
-    voiceBtn.innerHTML = 'Stop';
+    voiceBtn.textContent = 'Stop';
   } catch (err) {
+    try { if (processor) processor.disconnect(); } catch (e) {}
+    try { if (silentGain) silentGain.disconnect(); } catch (e) {}
+    try { if (ac) ac.close(); } catch (e) {}
+    try { if (stream) stream.getTracks().forEach(t => t.stop()); } catch (e) {}
+    try { if (recognizer) recognizer.remove(); } catch (e) {}
     console.error('Offline voice start failed:', err);
     pill.className = 'translator-state-pill error';
     pillTxt.textContent = `${err.message || 'Could not start microphone'}`;
@@ -2288,12 +3288,18 @@ document.addEventListener('DOMContentLoaded', () => {
   renderIncidents();
   renderRecordings();
   loadF2SKey();
+  loadAutoEvidencePref();
   wireAudioDurationChips();
+  restoreSafetyTimer();
+  SafeHerEvidence.hydrate();
 
-  // Secret keyboard shortcut: press S three times = SOS
+  // Secret keyboard shortcut: press S three times quickly = SOS (never on Ctrl/Cmd/Alt, held keys, or form fields)
   let keyCount = 0;
   document.addEventListener('keydown', (e) => {
-    if (e.key.toLowerCase() === 's' && e.target.tagName !== 'INPUT' && e.target.tagName !== 'TEXTAREA') {
+    if (e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
+    const t = e.target;
+    if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
+    if (e.key && e.key.toLowerCase() === 's') {
       keyCount++;
       clearTimeout(window._keyTimer);
       window._keyTimer = setTimeout(() => { keyCount = 0; }, 1500);

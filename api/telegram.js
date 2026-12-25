@@ -16,6 +16,7 @@ const ALLOWED_HOSTS = ['safeher-safe.vercel.app', 'safeher-safety-app.vercel.app
 const HOST_RE = /^safeher-(?:safe|safety-app|safety)-[a-z0-9-]+-bjayant231-9410s-projects\.vercel\.app$/;
 const TOKEN_RE = /^\d{3,}:[A-Za-z0-9_-]{20,}$/;
 const MAPS_RE = /https:\/\/www\.google\.com\/maps\S+/;
+const EMERGENCY_RE = /EMERGENCY!/i;
 const PIN_TTL_MS = 15 * 60 * 1000;
 let me = null; /* module-scope cache of getMe: { token, username } */
 const ACTIONS = ['info', 'link-status', 'claim-pin', 'send', 'live-start', 'live-update', 'live-stop'];
@@ -25,12 +26,30 @@ function recordMetric(name, value, attrs) {
   try { if (typeof metric === 'function') metric(name, value, attrs); } catch (e) {}
 }
 
+function runtimeHosts() {
+  const out = [];
+  ['VERCEL_URL', 'VERCEL_BRANCH_URL', 'VERCEL_PROJECT_PRODUCTION_URL'].forEach(k => {
+    const v = String(process.env[k] || '').trim().replace(/^https?:\/\//i, '').split('/')[0].toLowerCase();
+    if (v) out.push(v);
+  });
+  return out;
+}
+
 function originOk(origin) {
   try {
     const u = new URL(origin);
-    if (u.hostname === 'localhost' || u.hostname === '127.0.0.1') return u.protocol === 'http:' || u.protocol === 'https:';
-    return u.protocol === 'https:' && (ALLOWED_HOSTS.indexOf(u.hostname) !== -1 || HOST_RE.test(u.hostname));
+    const host = u.hostname.toLowerCase();
+    if (host === 'localhost' || host === '127.0.0.1') return u.protocol === 'http:' || u.protocol === 'https:';
+    return u.protocol === 'https:' && (ALLOWED_HOSTS.indexOf(host) !== -1 || runtimeHosts().indexOf(host) !== -1 || HOST_RE.test(host));
   } catch (e) { return false; }
+}
+
+function requestOrigin(req) {
+  if (req.headers.origin) return req.headers.origin;
+  if (req.headers.referer) {
+    try { return new URL(req.headers.referer).origin; } catch (e) { return ''; }
+  }
+  return '';
 }
 const isChatId = v => (typeof v === 'number' && Number.isSafeInteger(v)) || (typeof v === 'string' && /^-?\d{1,15}$/.test(v));
 const inRange = (v, a, b) => typeof v === 'number' && isFinite(v) && v >= a && v <= b;
@@ -54,6 +73,7 @@ function mapError(e) {
   if (e && e.status === 409) return 'conflict';
   if (e && e.status === 403) return 'blocked';
   if (e && e.status === 400 && /chat not found/i.test(e.desc)) return 'chat-not-found';
+  if (e && e.status === 400 && /message (?:can't be edited|to edit not found|is not modified)/i.test(e.desc)) return 'live-expired';
   if (e && e.status === 429) return 'rate-limited';
   if (e && e.status) return 'telegram-error';
   return 'upstream';
@@ -97,11 +117,20 @@ async function latestUpdates(tg) {
 }
 
 function buildMessageMarkup(text) {
-  const m = String(text || '').match(MAPS_RE);
+  const s = String(text || '');
+  const m = s.match(MAPS_RE);
   if (m) {
     return {
       inline_keyboard: [
         [{ text: '\uD83D\uDCCD Open in Google Maps', url: m[0] }],
+        [{ text: '\u2705 I saw this \u2014 Acknowledge', callback_data: 'ack' }],
+        [{ text: '\uD83D\uDEE1\uFE0F Open SafeHer', url: APP_URL }, { text: '\uD83D\uDCDE Helplines', callback_data: 'helplines' }]
+      ]
+    };
+  }
+  if (EMERGENCY_RE.test(s)) {
+    return {
+      inline_keyboard: [
         [{ text: '\u2705 I saw this \u2014 Acknowledge', callback_data: 'ack' }],
         [{ text: '\uD83D\uDEE1\uFE0F Open SafeHer', url: APP_URL }, { text: '\uD83D\uDCDE Helplines', callback_data: 'helplines' }]
       ]
@@ -145,7 +174,8 @@ module.exports = async function handler(req, res) {
 
   if (req.method === 'GET') return health(res, out);
   if (req.method !== 'POST') { res.setHeader('Allow', 'GET, POST'); return bad('method', 405); }
-  if (!req.headers.origin || !originOk(req.headers.origin)) return bad('origin', 403);
+  const origin = requestOrigin(req);
+  if (!origin || !originOk(origin)) return bad('origin', 403);
   if (!/^application\/json/i.test(String(req.headers['content-type'] || ''))) return bad('content-type', 415);
 
   let b = req.body;
@@ -247,21 +277,47 @@ module.exports = async function handler(req, res) {
         if (inRange(b.accuracy, 0, 1500)) p.horizontal_accuracy = b.accuracy;
         const r = await tg('sendLocation', p);
         recordMetric('safeher.telegram.action', 1, { action: 'live-start', outcome: 'ok' });
+        recordMetric('safeher.telegram.latency_ms', Date.now() - startedAt, { action: 'live-start' });
         return out(200, { ok: true, messageId: r.message_id });
       }
 
       case 'live-update': {
         if (!isChatId(b.chatId) || !isMsgId(b.messageId) || !inRange(b.lat, -90, 90) || !inRange(b.lng, -180, 180)) return bad('params');
-        const p = { chat_id: Number(b.chatId), message_id: b.messageId, latitude: b.lat, longitude: b.lng };
+        const mapsUrl = 'https://www.google.com/maps?q=' + b.lat.toFixed(6) + ',' + b.lng.toFixed(6);
+        const p = {
+          chat_id: Number(b.chatId),
+          message_id: b.messageId,
+          latitude: b.lat,
+          longitude: b.lng,
+          reply_markup: { inline_keyboard: [[{ text: '\uD83D\uDCCD Open in Google Maps', url: mapsUrl }]] }
+        };
         if (inRange(b.accuracy, 0, 1500)) p.horizontal_accuracy = b.accuracy;
-        await tg('editMessageLiveLocation', p);
-        recordMetric('safeher.telegram.action', 1, { action: 'live-update', outcome: 'ok' });
-        return out(200, { ok: true });
+        try {
+          await tg('editMessageLiveLocation', p);
+          recordMetric('safeher.telegram.action', 1, { action: 'live-update', outcome: 'ok' });
+          recordMetric('safeher.telegram.latency_ms', Date.now() - startedAt, { action: 'live-update' });
+          return out(200, { ok: true });
+        } catch (e) {
+          /* Stationary users frequently report identical lat/lng/accuracy; Telegram returns 400 "message is not modified". Treat as success so tracking is never torn down. */
+          if (e && e.status === 400 && /message is not modified/i.test(e.desc)) {
+            recordMetric('safeher.telegram.action', 1, { action: 'live-update', outcome: 'unchanged' });
+            return out(200, { ok: true, unchanged: true });
+          }
+          throw e;
+        }
       }
 
       case 'live-stop': {
         if (!isChatId(b.chatId) || !isMsgId(b.messageId)) return bad('params');
-        await tg('stopMessageLiveLocation', { chat_id: Number(b.chatId), message_id: b.messageId });
+        try {
+          await tg('stopMessageLiveLocation', { chat_id: Number(b.chatId), message_id: b.messageId });
+        } catch (e) {
+          if (e && e.status === 400 && /message (?:is not modified|can't be edited|to edit not found)/i.test(e.desc)) {
+            recordMetric('safeher.telegram.action', 1, { action: 'live-stop', outcome: 'already_stopped' });
+            return out(200, { ok: true, alreadyStopped: true });
+          }
+          throw e;
+        }
         recordMetric('safeher.telegram.action', 1, { action: 'live-stop', outcome: 'ok' });
         return out(200, { ok: true });
       }

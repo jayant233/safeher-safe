@@ -139,8 +139,15 @@ function extractInviteCode(text) {
   return null;
 }
 
+const PIN_TTL_MS = 15 * 60 * 1000;
+
 async function issuePin(chatId, firstName, username) {
-  const pin = String(crypto.randomInt(100000, 1000000));
+  let pin = String(crypto.randomInt(100000, 1000000));
+  for (let i = 0; i < 3; i++) {
+    const existing = await getJson('pins/' + pin + '.json');
+    if (!existing || Number(existing.chatId) === chatId || (Date.now() - Number(existing.createdAt || 0) > PIN_TTL_MS)) break;
+    pin = String(crypto.randomInt(100000, 1000000));
+  }
   await putJson('pins/' + pin + '.json', { chatId, name: firstName, username, createdAt: Date.now() });
   return pin;
 }
@@ -206,7 +213,7 @@ async function handleMessage(tg, m) {
   const chatId = Number(m.chat.id);
   const firstName = String(m.chat.first_name || (m.from && m.from.first_name) || 'Friend').slice(0, 40);
   const username = String(m.chat.username || (m.from && m.from.username) || '').slice(0, 40);
-  const rawText = typeof m.text === 'string' ? m.text.trim() : '';
+  const rawText = typeof m.text === 'string' ? m.text.trim() : (typeof m.caption === 'string' ? m.caption.trim() : '');
   if (!rawText) return 'ignored';
 
   /* 1. Check for ANY invite code (deep link /start <code>, pasted t.me URL, or raw sh... code) */
@@ -319,20 +326,21 @@ async function handleCallback(tg, cq) {
   const msgId = cq.message && cq.message.message_id;
   const who = String((cq.from && cq.from.first_name) || 'Contact').slice(0, 32);
   const uname = String((cq.from && cq.from.username) || '').slice(0, 40);
+  const answer = text => tg('answerCallbackQuery', text ? { callback_query_id: id, text } : { callback_query_id: id }).catch(() => {});
 
   if (data === 'acked') {
-    await tg('answerCallbackQuery', { callback_query_id: id, text: 'Already acknowledged.' });
+    await answer('Already acknowledged.');
     return 'cb_acked';
   }
 
   if (data === 'new_code') {
-    await tg('answerCallbackQuery', { callback_query_id: id, text: 'Generating 6-digit code...' });
+    await answer('Generating 6-digit code...');
     if (chatId) await sendConnectPin(tg, chatId, who, uname, false);
     return 'cb_new_code';
   }
 
   if (data === 'ack') {
-    await tg('answerCallbackQuery', { callback_query_id: id, text: 'Marked as acknowledged!' });
+    await answer('Marked as acknowledged!');
     if (chatId && msgId) {
       const timeStr = new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata' });
       const oldRows = (cq.message.reply_markup && Array.isArray(cq.message.reply_markup.inline_keyboard)) ? cq.message.reply_markup.inline_keyboard : [];
@@ -349,19 +357,19 @@ async function handleCallback(tg, cq) {
   }
 
   if (data === 'helplines') {
-    await tg('answerCallbackQuery', { callback_query_id: id });
+    await answer();
     if (chatId) await tg('sendMessage', { chat_id: chatId, text: HELPLINES_TEXT });
     return 'cb_helplines';
   }
 
   if (data === 'howto') {
-    await tg('answerCallbackQuery', { callback_query_id: id });
+    await answer();
     if (chatId) await tg('sendMessage', { chat_id: chatId, text: HOWTO_TEXT, reply_markup: mainButtons() });
     return 'cb_howto';
   }
 
   if (data === 'unlink_ask') {
-    await tg('answerCallbackQuery', { callback_query_id: id });
+    await answer();
     if (chatId) {
       await tg('sendMessage', {
         chat_id: chatId,
@@ -373,7 +381,7 @@ async function handleCallback(tg, cq) {
   }
 
   if (data === 'unlink_confirm') {
-    await tg('answerCallbackQuery', { callback_query_id: id, text: 'Unlinked.' });
+    await answer('Unlinked.');
     if (chatId) {
       await delPath('chats/' + chatId + '.json');
       await tg('sendMessage', { chat_id: chatId, text: '\uD83D\uDD15 This chat has been unlinked. To also stop future alerts from a device, ask the SafeHer user to remove this contact or block this bot. You can reconnect anytime with /connect.' });
@@ -382,12 +390,12 @@ async function handleCallback(tg, cq) {
   }
 
   if (data === 'unlink_cancel') {
-    await tg('answerCallbackQuery', { callback_query_id: id, text: 'Cancelled.' });
+    await answer('Cancelled.');
     if (chatId) await tg('sendMessage', { chat_id: chatId, text: '\u2705 Your SafeHer connection stays active.' });
     return 'cb_unlink_cancel';
   }
 
-  await tg('answerCallbackQuery', { callback_query_id: id });
+  await answer();
   return 'cb_other';
 }
 

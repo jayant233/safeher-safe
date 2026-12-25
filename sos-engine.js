@@ -67,6 +67,14 @@
     const t = $('sos-act-title'), b = el.querySelector('.sos-act-safe');
     if (t) t.textContent = practice ? 'Practice run' : 'SOS is active';
     if (b) b.textContent = practice ? 'End practice' : "I'm safe, end SOS";
+    if (practice) {
+      ['sos-act-tg', 'sos-act-live', 'sos-act-map'].forEach(id => { const n = $(id); if (n) n.classList.add('hidden'); });
+      const loc = $('sos-act-loc'), call = $('sos-act-call');
+      if (loc) { loc.className = 'done'; loc.dataset.state = 'done'; loc.textContent = 'Practice mode (location not sent)'; }
+      if (call) { call.className = 'done'; call.dataset.state = 'done'; call.textContent = 'Practice mode (no call placed)'; }
+    } else {
+      ['sos-act-tg', 'sos-act-live', 'sos-act-map'].forEach(id => { const n = $(id); if (n) n.classList.remove('hidden'); });
+    }
     note('');
   }
   /* practice only: the practice result text (the toast sits under the SOS screen) */
@@ -86,6 +94,7 @@
   function stopSOSAlarm() {
     try { (typeof sosAlarmOscillators !== 'undefined' ? sosAlarmOscillators : []).forEach(o => { try { o.stop(); } catch (e) {} try { o.disconnect(); } catch (e) {} }); } catch (e) {}
     try { if (typeof sosAlarmInterval !== 'undefined' && sosAlarmInterval) clearInterval(sosAlarmInterval); } catch (e) {}
+    try { if (window._sosAlarmStopTimer) { clearTimeout(window._sosAlarmStopTimer); window._sosAlarmStopTimer = null; } } catch (e) {}
     try { sosAlarmOscillators = []; sosAlarmInterval = null; sosAlarmPlaying = false; } catch (e) {}
   }
   async function sirenTask(s) {
@@ -140,11 +149,20 @@
   function addPhoto(s, dataUrl, side, n) {
     const gallery = $('evidence-photo-gallery'); if (!gallery) return;
     const name = 'safeher-sos-' + stamp(new Date(s.startedAt)) + '-' + side + '-' + n + '.jpg';
+    const createdAt = new Date().toLocaleString('en-IN');
+    if (window.SafeHerEvidence && typeof window.SafeHerEvidence.addPhotoToUI === 'function') {
+      window.SafeHerEvidence.addPhotoToUI({ id: Date.now() + n, name, dataUrl, side, createdAt }, true);
+      return;
+    }
     const item = document.createElement('div'); item.className = 'evidence-photo-item';
     const img = document.createElement('img'); img.className = 'evidence-photo'; img.src = dataUrl;
     img.alt = (side === 'front' ? 'Front' : 'Back') + ' camera photo ' + n;
     const a = document.createElement('a'); a.className = 'evidence-action-btn'; a.href = dataUrl; a.download = name; a.textContent = 'Save photo ' + n;
     item.append(img, a); gallery.appendChild(item);           /* append: photos already there stay */
+    const photoEl = $('evidence-photo'), dlEl = $('photo-download'), tsEl = $('photo-timestamp');
+    if (photoEl) { photoEl.src = dataUrl; photoEl.classList.add('hidden'); }
+    if (dlEl) { dlEl.href = dataUrl; dlEl.download = name; }
+    if (tsEl) tsEl.textContent = createdAt;
     ['evidence-results', 'photo-result'].forEach(id => { const el = $(id); if (el) el.classList.remove('hidden'); });
   }
   async function cameraTask(s) {
@@ -180,6 +198,7 @@
     try {
       for (let k = 0; ; k++) {
         if (k > 0) {
+          if (!t0) break;
           const due = t0 + k * CONFIG.photoEveryMs;
           if (due >= t0 + mediaMs) break;
           await sleep(s, due - Date.now()); if (s.over) throw ENDED;
@@ -188,6 +207,7 @@
         if (shot) { count++; addPhoto(s, shot.url, shot.side, count); row('camera', 'running', 'Taking photos, ' + count + ' so far'); }
         else if (bad.environment && bad.user) break;
         else if (!mobile && !stream) break;
+        else if (mobile && !stream && !t0) break;
       }
       const rest = t0 + mediaMs - Date.now(); if (t0 && rest > 0) await sleep(s, rest);
       if (s.over) throw ENDED;
@@ -204,10 +224,18 @@
   /* ---------- 3. audio: opens when the siren has stopped, then 30 s with MediaRecorder, then stop and save to the Recorder list ---------- */
   function saveRecording(rec, chunks, startedAt) {
     if (!chunks.length) return false;
-    const mime = rec.mimeType || 'audio/webm', blob = new Blob(chunks, { type: mime }), url = URL.createObjectURL(blob), dt = new Date(startedAt);
+    const mime = rec.mimeType || 'audio/webm', blob = new Blob(chunks, { type: mime });
+    if (!blob.size) return false;
+    const url = URL.createObjectURL(blob), dt = new Date(startedAt);
     const ext = mime.indexOf('mp4') !== -1 ? 'm4a' : mime.indexOf('ogg') !== -1 ? 'ogg' : 'webm';
-    savedRecordings.unshift({ id: Date.now(), name: 'safeher-sos-audio-' + stamp(dt) + '.' + ext, url, blob, durationSec: Math.max(1, Math.round((Date.now() - startedAt) / 1000)), createdAt: dt.toLocaleString('en-IN') });
-    if (savedRecordings.length > 20) URL.revokeObjectURL(savedRecordings.pop().url);
+    const item = { id: Date.now(), name: 'safeher-sos-audio-' + stamp(dt) + '.' + ext, url, blob, durationSec: Math.max(1, Math.round((Date.now() - startedAt) / 1000)), createdAt: dt.toLocaleString('en-IN') };
+    savedRecordings.unshift(item);
+    if (savedRecordings.length > 20) {
+      const removed = savedRecordings.pop();
+      URL.revokeObjectURL(removed.url);
+      if (window.SafeHerEvidence && typeof window.SafeHerEvidence.deleteAudio === 'function') window.SafeHerEvidence.deleteAudio(removed.id);
+    }
+    if (window.SafeHerEvidence && typeof window.SafeHerEvidence.saveAudio === 'function') window.SafeHerEvidence.saveAudio(item);
     renderRecordings();
     return true;
   }
@@ -262,6 +290,10 @@
       if (session.practice === practice || !session.practice) return { started: false, practice: session.practice };   /* idempotent; a practice run never replaces a real SOS */
       end(); reopen = true;                                                /* a real SOS replaces a running practice run */
     }
+    /* Real SOS preempts fake call, translator mic, and ongoing long audio recording (saving what was recorded) */
+    if (!practice) {
+      try { if (typeof window.preemptForSOS === 'function') window.preemptForSOS(); } catch (e) { warn('preempt', e); }
+    }
     const s = session = { practice, startedAt: Date.now(), over: false, sleepers: new Set(), streams: new Set(), videos: new Set(), recorder: null, sirenTimer: null, sirenOver: false };
     s.endP = new Promise(r => { s.endResolve = r; });
     s.sirenP = new Promise(r => { s.sirenEnd = r; });
@@ -281,6 +313,7 @@
     s.recorder = null;
     s.streams.forEach(stopStream); s.streams.clear();
     s.videos.forEach(v => { try { v.srcObject = null; } catch (e) {} v.remove(); }); s.videos.clear();
+    if (!s.practice) { const pop = $('call-options-popup'); if (pop) pop.remove(); }
     const w = wake; wake = null; release(w);
     s.endResolve();
     return true;

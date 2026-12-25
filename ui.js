@@ -79,6 +79,7 @@
   document.addEventListener('keydown', e => { if (e.key === 'Escape' && timer) cancelSOS(); });
 
   /* Contacts list: safe rendering, avatars, call button, friendly empty state */
+  const telHref = p => typeof window.formatTelHref === 'function' ? window.formatTelHref(p) : (String(p).replace(/\D/g, '').length > 10 ? '+' + String(p).replace(/\D/g, '') : String(p).replace(/\D/g, ''));
   window.renderContacts = function () {
     const list = getContacts(), el = $('contacts-list');
     el.innerHTML = list.length ? list.map(c => `
@@ -89,9 +90,9 @@
           <div class="contact-phone">${fmt(c.phone)}</div>
         </div>
         <div class="contact-actions">
-          <a class="contact-action-btn" href="tel:${esc(c.phone)}" aria-label="Call ${esc(c.name)}">${I(P.call)}</a>
-          ${c.isPrimary ? '' : `<button class="contact-action-btn" onclick="setPrimaryContact(${c.id})" aria-label="Make ${esc(c.name)} primary">${I(P.star)}</button>`}
-          <button class="contact-action-btn danger" onclick="deleteContact(${c.id})" aria-label="Remove ${esc(c.name)}">${I(P.trash)}</button>
+          <a class="contact-action-btn" href="tel:${esc(telHref(c.phone))}" aria-label="Call ${esc(c.name)}">${I(P.call)}</a>
+          ${c.isPrimary ? '' : `<button class="contact-action-btn" onclick="setPrimaryContact(${JSON.stringify(c.id).replace(/"/g, '&quot;')})" aria-label="Make ${esc(c.name)} primary">${I(P.star)}</button>`}
+          <button class="contact-action-btn danger" onclick="deleteContact(${JSON.stringify(c.id).replace(/"/g, '&quot;')})" aria-label="Remove ${esc(c.name)}">${I(P.trash)}</button>
         </div>
         ${tgRow(c)}
       </div>`).join('')
@@ -114,13 +115,14 @@
   /* Delete with undo */
   let snapshot = null, undoTimer = null, tgSnap = null;
   window.deleteContact = function (id) {
-    const prev = getContacts(), gone = prev.find(c => c.id === id);
+    const prev = getContacts(), gone = prev.find(c => String(c.id) === String(id));
     if (!gone) return;
-    const next = prev.filter(c => c.id !== id);
+    const next = prev.filter(c => String(c.id) !== String(id));
     if (gone.isPrimary && next.length) next[0].isPrimary = true;
-    if (cts && cts.c.id === id) ctClose();
-    tgSnap = window.SafeHerTG ? SafeHerTG.detach(id) : null;   /* its Telegram link and waiting invite go with it (Undo restores them) */
+    if (cts && String(cts.c.id) === String(id)) ctClose();
+    tgSnap = window.SafeHerTG ? SafeHerTG.detach(gone.id) : null;   /* its Telegram link and waiting invite go with it (Undo restores them) */
     snapshot = prev; saveContacts(next); renderContacts();
+    if (typeof window.refreshShareCardIfOpen === 'function') window.refreshShareCardIfOpen();
     $('undo-text').textContent = gone.name + ' removed';
     $('undo-bar').classList.remove('hidden');
     clearTimeout(undoTimer); undoTimer = setTimeout(() => $('undo-bar').classList.add('hidden'), 6000);
@@ -130,6 +132,7 @@
     saveContacts(snapshot); snapshot = null;
     if (tgSnap && window.SafeHerTG) SafeHerTG.restore(tgSnap); tgSnap = null;
     renderContacts();
+    if (typeof window.refreshShareCardIfOpen === 'function') window.refreshShareCardIfOpen();
     $('undo-bar').classList.add('hidden'); clearTimeout(undoTimer);
   };
 
@@ -168,7 +171,7 @@
   function ring() {
     const a = $('timer-ring-arc'); if (!a) return;
     let t = 0; try { t = timerSecondsLeft; } catch (e) {}
-    const total = parseInt($('timer-duration').value) || 1, C = 2 * Math.PI * 54;
+    const total = (window._timerTotalSeconds || parseInt($('timer-duration').value) || 1), C = 2 * Math.PI * 54;
     a.style.strokeDasharray = C; a.style.strokeDashoffset = C * (1 - Math.max(0, Math.min(1, t / total)));
     a.classList.toggle('urgent', t <= 10);
   }
@@ -185,11 +188,11 @@
     callTimer = setInterval(() => { s++; net.textContent = String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0'); }, 1000);
   };
   const origEnd = window.endFakeCall;
-  window.endFakeCall = function () {
+  window.endFakeCall = function (silent) {
     clearInterval(callTimer); callTimer = null;
     const o = $('fake-call-overlay');
     o.classList.remove('in-call'); o.querySelector('.call-label').textContent = 'Incoming call'; o.querySelector('.call-network').textContent = 'Mobile · India';
-    origEnd();
+    origEnd(silent);
   };
 
   /* Incident log as a timeline (escaped text, no emoji) */
@@ -288,9 +291,16 @@
   }
   window.askConfirm = askConfirm;
   window.wipeData = function () {
-    askConfirm({ title: 'Delete all your data?', body: 'This erases your contacts, incident log, Telegram link and settings from this phone. It cannot be undone.', yes: 'Delete everything', no: 'Keep my data' }).then(ok => {
+    askConfirm({ title: 'Delete all your data?', body: 'This erases your contacts, incident log, saved evidence, Telegram link and settings from this phone. It cannot be undone.', yes: 'Delete everything', no: 'Keep my data' }).then(async ok => {
       if (!ok) return;
+      try { if (window.SafeHerSOS && SafeHerSOS.isActive()) SafeHerSOS.stop(); } catch (e) {}
+      try { if (typeof cancelSafetyTimer === 'function' && window.isSafetyTimerActive && window.isSafetyTimerActive()) cancelSafetyTimer(); } catch (e) {}
+      try { if (typeof stopLiveTracker === 'function' && window.isLiveTrackerActive && window.isLiveTrackerActive()) stopLiveTracker(); } catch (e) {}
+      try { if (typeof cancelFakeCall === 'function') cancelFakeCall(true); } catch (e) {}
+      try { if (typeof stopAudioRecording === 'function') stopAudioRecording(); } catch (e) {}
       try { Object.keys(localStorage).filter(k => k.indexOf('safeher_') === 0).forEach(k => localStorage.removeItem(k)); } catch (e) {}
+      try { if (window.SafeHerEvidence && typeof SafeHerEvidence.clearAll === 'function') await SafeHerEvidence.clearAll(); } catch (e) {}
+      try { if ('caches' in window) await caches.delete('safeher-vosk-v1'); } catch (e) {}
       location.reload();
     });
   };
@@ -327,6 +337,7 @@
     'not-configured': 'Telegram is not set up yet. Follow the steps below to connect your bot.',
     origin: 'This web address is not allowed: open SafeHer from its own Vercel link.',
     'bad-token': 'That token was not accepted. Copy it again from @BotFather and paste it again.',
+    'direct-pin-unsupported': '6-digit codes only work with the SafeHer server bot (@safeheralert_bot). Remove your custom token or use the invite link below.',
     conflict: 'Another program is using this Telegram bot: stop it, then try again.',
     'no-api': 'Telegram is not set up yet. Follow the steps below to connect your bot.',
     'rate-limited': 'Telegram is busy: wait a minute, then try again.',
@@ -391,10 +402,11 @@
     tk.classList.toggle('hidden', !want); if (want && was && !quiet) tk.scrollIntoView({ block: 'nearest' });   /* no token and no working Vercel route: paste the token first */
   }
   function tgBegin(fresh) {
-    const c = tgContact(), mine = tgLink = { u: null, name: c ? c.name : '', mode: '', err: null };
+    const c = tgContact(), cid = c ? c.id : null, mine = tgLink = { u: null, name: c ? c.name : '', mode: '', err: null, fresh: !!fresh, linkedDone: false };
     setState($('ob-tg-status'), 'loading', 'Preparing your invite…'); tgView('none');
-    SafeHerTG.startLink({ contactId: c ? c.id : null, name: mine.name, keep: !fresh }).then(u => {
-      if (tgLink !== mine || !tgStepOn()) return;
+    SafeHerTG.startLink({ contactId: cid, name: mine.name, keep: !fresh }).then(u => {
+      if (tgLink !== mine || !tgStepOn() || mine.linkedDone) return;
+      if (!mine.fresh && SafeHerTG.linkFor(cid)) { SafeHerTG.cancel(cid); return; }
       mine.u = u; tgReady(mine); SafeHerTG.setFast(true);
     }, e => tgFail(mine, e));
   }
@@ -406,8 +418,9 @@
   }
   window.addEventListener('safeher:tg-linked', e => {
     const d = e.detail || {}, name = d.name || 'Trusted contact';
-    const tc = tgContact();
-    if (tgStepOn() && d.contactId === (tc ? tc.id : null)) { tgLink = null; SafeHerTG.setFast(false); setState($('ob-tg-status'), 'ok', 'Linked: ' + name); tgView('linked'); }
+    const tc = tgContact(), tid = tc ? tc.id : null;
+    const same = (d.contactId == null && tid == null) || (d.contactId != null && tid != null && String(d.contactId) === String(tid));
+    if (tgStepOn() && same) { if (tgLink) tgLink.linkedDone = true; tgLink = null; SafeHerTG.setFast(false); setState($('ob-tg-status'), 'ok', 'Linked: ' + name); tgView('linked'); }
     showStatus('Linked: ' + name + ' on Telegram', 'success');
   });
   window.addEventListener('safeher:tg-status', e => {
@@ -452,8 +465,9 @@
   function tgRow(c) {
     if (!window.SafeHerTG) return '';
     const on = !!SafeHerTG.linkFor(c.id), wait = !on && !!SafeHerTG.getPending(c.id);
+    const cidArg = JSON.stringify(c.id).replace(/"/g, '&quot;');
     return `<div class="contact-tg"><span class="tg-state${on ? ' on' : wait ? ' wait' : ''}"><span class="tg-name">Telegram</span><span>${on ? 'Linked' : wait ? 'Waiting for Start' : 'Not linked'}</span></span>
-      <button type="button" class="tg-btn" data-cid="${c.id}" onclick="contactTelegram(${c.id}${on ? ',true' : ''})" aria-label="${on ? 'Replace Telegram for ' : 'Add Telegram for '}${esc(c.name)}">${on ? 'Replace' : 'Add Telegram'}</button></div>`;
+      <button type="button" class="tg-btn" data-cid="${esc(c.id)}" onclick="contactTelegram(${cidArg}${on ? ',true' : ''})" aria-label="${on ? 'Replace Telegram for ' : 'Add Telegram for '}${esc(c.name)}">${on ? 'Replace' : 'Add Telegram'}</button></div>`;
   }
   function ctClose() {
     const m = cts; if (!m) return; cts = null; m.el.remove();
@@ -490,16 +504,18 @@
     });
   }
   function ctBegin(m, fresh) {
-    m.u = null; m.err = null; setState($('ct-tg-status'), 'loading', 'Preparing your invite…'); ctView('none');
+    m.u = null; m.err = null; m.fresh = !!fresh; m.linkedDone = false;
+    setState($('ct-tg-status'), 'loading', 'Preparing your invite…'); ctView('none');
     SafeHerTG.startLink({ contactId: m.c.id, name: m.c.name, keep: !fresh }).then(u => {
-      if (cts !== m) return;
+      if (cts !== m || m.linkedDone) return;
+      if (!m.fresh && SafeHerTG.linkFor(m.c.id)) { SafeHerTG.cancel(m.c.id); return; }
       m.u = u; ctReady(m); SafeHerTG.setFast(true); renderContacts();   /* the card now reads Waiting for Start */
       if (m.auto) { m.auto = false; window.open(u.webUrl, '_blank', 'noopener'); }
     }, e => ctFail(m, e));
   }
   window.contactTelegram = function (id, fresh, who, auto) {   /* who = {id:null,name:'Me',me:true} links this phone (Share Location); auto opens Telegram once the invite is ready */
     if (!window.SafeHerTG || ob) return;
-    const c = who || getContacts().find(x => x.id === id); if (!c) return;
+    const c = who || getContacts().find(x => String(x.id) === String(id)); if (!c) return;
     ctClose();
     const el = document.createElement('div'); el.className = 'ob'; el.setAttribute('role', 'dialog'); el.setAttribute('aria-modal', 'true'); el.setAttribute('aria-label', c.me ? 'Link your Telegram' : 'Add their Telegram');
     el.innerHTML = `<div class="ob-card"><h2 class="ob-title">${c.me ? 'Link your Telegram' : 'Add their Telegram'}</h2><p class="ob-sub">${c.me ? 'Enter the 6-digit code from @safeheralert_bot, or open the invite link below.' : 'Connect ' + esc(c.name) + ' with a 6-digit code from @safeheralert_bot or send them this invite link.'}</p>
@@ -538,8 +554,10 @@
   }
   window.addEventListener('safeher:tg-linked', e => {
     const d = e.detail || {}; renderContacts();
-    const m = cts; if (!m || d.contactId !== m.c.id) return;
-    m.u = null; SafeHerTG.setFast(false); setState($('ct-tg-status'), 'ok', 'Linked: ' + (d.name || 'Trusted contact')); ctView('done');
+    const m = cts;
+    const same = m && ((d.contactId == null && m.c.id == null) || (d.contactId != null && m.c.id != null && String(d.contactId) === String(m.c.id)));
+    if (!same) return;
+    m.linkedDone = true; m.u = null; SafeHerTG.setFast(false); setState($('ct-tg-status'), 'ok', 'Linked: ' + (d.name || 'Trusted contact')); ctView('done');
     $('ct-tg-done').classList.remove('hidden'); const cb = m.el.querySelector('[data-ct="close"]'); if (cb) cb.textContent = 'Done';
   });
   window.addEventListener('safeher:tg-status', e => {
@@ -577,8 +595,11 @@
     setState(st, 'loading', 'Checking Telegram…'); tgsShow('check');
     SafeHerTG.diagnose().then(d => {
       if (g !== tgsGen) return;
+      const transient = ['offline', 'timeout', 'unreachable', 'upstream', 'rate-limited'].indexOf(d.error) !== -1;
       if (d.bot && !d.error) { setState(st, 'ok', 'Connected: @' + d.bot); tgsDraw(); tgsShow('ready'); }
-      else if (SafeHerTG.hasToken()) { setState(st, 'error', tgErr({ code: d.error }), tgsRefresh); tgsDraw(); tgsShow('ready'); }
+      else if (SafeHerTG.hasToken() || (transient && (SafeHerTG.getRecipients().length || /^https?:$/.test(location.protocol)))) {
+        setState(st, 'error', tgErr({ code: d.error }), tgsRefresh); tgsDraw(); tgsShow('ready');
+      }
       else { st.replaceChildren(); if (d.error === 'offline' || d.error === 'bad-token') setState(st, 'error', tgErr({ code: d.error })); tgsShow('token'); }
     });
   }
@@ -655,6 +676,7 @@
     new MutationObserver(first).observe(sc, { attributes: true, attributeFilter: ['class'] });
     const cl = $('contacts-list'); if (cl) new MutationObserver(tgsDraw).observe(cl, { childList: true });
     window.addEventListener('safeher:tg-linked', tgsDraw); window.addEventListener('safeher:tg-expired', tgsDraw);
+    window.addEventListener('online', () => { if (tgsInit && !sc.classList.contains('hidden')) tgsRefresh(); });
     first();
   })();
   document.addEventListener('input', e => {   /* a pasted token connects at once; typing never does (a half-typed token would fail) */
@@ -662,6 +684,15 @@
     const sel = t.id === 'ob-tg-token-in' ? '#ob-tg-token [data-tg="tsave"]' : t.id === 'ct-tg-token-in' ? '#ct-tg-token [data-tg="tsave"]' : t.id === 'tgs-token' ? '#tgs-save' : '';
     const b = sel && document.querySelector(sel); if (b && !b.disabled) b.click();
   });
+  function syncObPerms() {
+    const mark = (id, name) => { const b = $(id); if (b) { b.textContent = name + ' allowed'; b.classList.add('done'); } };
+    if (window.Notification && Notification.permission === 'granted') mark('ob-notifications', 'Notifications');
+    if (navigator.permissions && navigator.permissions.query) {
+      [['geolocation', 'ob-loc', 'Location'], ['microphone', 'ob-mic', 'Microphone'], ['camera', 'ob-camera', 'Camera']].forEach(([perm, id, name]) => {
+        navigator.permissions.query({ name: perm }).then(p => { if (p && p.state === 'granted') mark(id, name); }).catch(() => {});
+      });
+    }
+  }
   function drawOB() {
     tgLeave();
     const s = OB[obStep], last = obStep === OB.length - 1;
@@ -674,6 +705,7 @@
       <button class="btn-secondary" onclick="obSkip()">Skip</button></div></div>`;
     const f1 = ob.querySelector('.ob-body input, .ob-body button'); if (f1) f1.focus();
     if (s.id === 'tg') tgInit();
+    if (obStep === 2) syncObPerms();
     if (!ob.contains(document.activeElement)) { const nb = ob.querySelector('.ob-actions .btn-primary'); if (nb) nb.focus(); }
   }
   window.openOnboarding = function () {
@@ -698,9 +730,15 @@
     const ids = { loc: 'ob-loc', mic: 'ob-mic', camera: 'ob-camera', notifications: 'ob-notifications' };
     const names = { loc: 'Location', mic: 'Microphone', camera: 'Camera', notifications: 'Notifications' };
     const b = $(ids[kind]), name = names[kind];
-    const ok = () => { b.textContent = name + ' allowed'; b.classList.add('done'); };
-    const no = () => { b.textContent = name + ' blocked. Allow it in your browser settings.'; };
-    if (kind === 'loc') { navigator.geolocation ? navigator.geolocation.getCurrentPosition(ok, no) : no(); }
+    if (!b) return;
+    const ok = () => { if (b.isConnected) { b.textContent = name + ' allowed'; b.classList.add('done'); } };
+    const no = () => { if (b.isConnected) b.textContent = name + ' blocked. Allow it in your browser settings.'; };
+    if (kind === 'loc') {
+      if (navigator.geolocation) {
+        b.textContent = 'Checking location…';
+        navigator.geolocation.getCurrentPosition(ok, no, { timeout: 12000, maximumAge: 60000 });
+      } else no();
+    }
     else if (kind === 'mic' || kind === 'camera') {
       const constraints = kind === 'mic' ? { audio: true } : { video: true };
       navigator.mediaDevices && navigator.mediaDevices.getUserMedia ? navigator.mediaDevices.getUserMedia(constraints).then(st => { st.getTracks().forEach(t => t.stop()); ok(); }).catch(no) : no();
@@ -715,13 +753,34 @@
   document.addEventListener('keydown', e => {
     if (e.key !== 'Enter') return;
     const t = e.target; if (!t) return;
+    if (t.id === 'ob-name' || t.id === 'ob-phone') { e.preventDefault(); window.obNext(); return; }
+    if (t.id === 'contact-name' || t.id === 'contact-phone') { e.preventDefault(); window.addContact(); return; }
     const sel = t.id === 'ob-tg-pin' ? '#ob-tg-pin-box [data-tg="pin"]' : t.id === 'ct-tg-pin' ? '#ct-tg-pin-box [data-tg="pin"]' : t.id === 'tgs-pin' ? '#tgs-pin-box [data-tgs="pin"]' : '';
     const b = sel && document.querySelector(sel); if (b && !b.disabled) { e.preventDefault(); b.click(); }
   });
+  function isBusyForReload() {
+    const sosActive = !!(window.SafeHerSOS && SafeHerSOS.isActive());
+    const cdOpen = !!(document.getElementById('sos-countdown') && !document.getElementById('sos-countdown').classList.contains('hidden'));
+    const timerOn = !!(window.isSafetyTimerActive && window.isSafetyTimerActive());
+    const trackOn = !!(window.isLiveTrackerActive && window.isLiveTrackerActive());
+    const fakeOn = !!(window.isFakeCallActive && window.isFakeCallActive());
+    const recOn = !!(typeof longRec !== 'undefined' && longRec && (longRec.recorder || longRec.starting));
+    return sosActive || cdOpen || timerOn || trackOn || fakeOn || recOn;
+  }
   if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
     const hadController = !!navigator.serviceWorker.controller;
-    let swRefreshed = false;
-    navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadController && !swRefreshed) { swRefreshed = true; location.reload(); } });
+    let swRefreshed = false, swPendingReload = false;
+    const tryDeferredReload = () => {
+      if (swPendingReload && !swRefreshed && !isBusyForReload()) { swRefreshed = true; location.reload(); }
+    };
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!hadController || swRefreshed) return;
+      if (isBusyForReload()) { swPendingReload = true; }
+      else { swRefreshed = true; location.reload(); }
+    });
+    const _closeSW = window.closeSOSActive;
+    if (typeof _closeSW === 'function') window.closeSOSActive = function () { const r = _closeSW.apply(this, arguments); setTimeout(tryDeferredReload, 500); return r; };
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') tryDeferredReload(); });
     window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').then(r => { if (r && r.update) r.update().catch(() => {}); }).catch(() => {}));
   }
 
